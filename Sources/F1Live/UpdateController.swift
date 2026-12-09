@@ -55,16 +55,16 @@ final class UpdateController: ObservableObject {
         let updater = controller.updater
         observations = [
             updater.observe(\.canCheckForUpdates, options: [.new]) { [weak self] _, _ in
-                DispatchQueue.main.async { self?.refreshState() }
+                Task { @MainActor [weak self] in self?.refreshState() }
             },
             updater.observe(\.automaticallyChecksForUpdates, options: [.new]) { [weak self] _, _ in
-                DispatchQueue.main.async { self?.refreshState() }
+                Task { @MainActor [weak self] in self?.refreshState() }
             },
             updater.observe(\.automaticallyDownloadsUpdates, options: [.new]) { [weak self] _, _ in
-                DispatchQueue.main.async { self?.refreshState() }
+                Task { @MainActor [weak self] in self?.refreshState() }
             },
             updater.observe(\.allowsAutomaticUpdates, options: [.new]) { [weak self] _, _ in
-                DispatchQueue.main.async { self?.refreshState() }
+                Task { @MainActor [weak self] in self?.refreshState() }
             }
         ]
     }

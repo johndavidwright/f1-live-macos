@@ -27,7 +27,13 @@ OSStatus F1CopyKeychainItem(CFDictionaryRef query, bool allowingInteraction,
     }
     if (changed) {
         OSStatus restored = SecKeychainSetUserInteractionAllowed(previous);
-        if (restored != errSecSuccess) { status = restored; }
+        if (restored != errSecSuccess) {
+            if (status == errSecSuccess && result != NULL && *result != NULL) {
+                CFRelease(*result);
+                *result = NULL;
+            }
+            status = restored;
+        }
     }
     pthread_mutex_unlock(&interactionLock);
     return status;

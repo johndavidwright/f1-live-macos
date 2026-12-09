@@ -59,10 +59,22 @@ enum EntryPoint {
         }
 
         if CommandLine.arguments.contains("--preview-window") {
-            let previewDefaults = UserDefaults(suiteName: "F1LivePreview.\(ProcessInfo.processInfo.processIdentifier)")!
+            let suiteName = "F1LivePreview.\(ProcessInfo.processInfo.processIdentifier)"
+            let previewDefaults = UserDefaults(suiteName: suiteName)!
             previewDefaults.set(false, forKey: "notifications")
             previewDefaults.set(false, forKey: "fantasyTeamLockReminders")
             previewDefaults.set(true, forKey: "showFantasyLock")
+            let cleanupObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.willTerminateNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
+            }
+            defer {
+                NotificationCenter.default.removeObserver(cleanupObserver)
+                previewDefaults.removePersistentDomain(forName: suiteName)
+            }
             let settings = SettingsStore(defaults: previewDefaults)
             let store = AppStore(settings: settings)
             let updates = UpdateController()
@@ -84,7 +96,6 @@ enum EntryPoint {
             window.makeKeyAndOrderFront(nil)
             store.start()
             NSApp.run()
-            previewDefaults.removePersistentDomain(forName: "F1LivePreview.\(ProcessInfo.processInfo.processIdentifier)")
             return
         }
 
@@ -131,6 +142,7 @@ enum SelfTests {
 
         let suiteName = "F1LiveSelfTests.\(ProcessInfo.processInfo.processIdentifier)"
         let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         defaults.set("Verstappen", forKey: "highlightDriver")
         let settings = SettingsStore(defaults: defaults)
         let drivers = [
@@ -138,19 +150,21 @@ enum SelfTests {
             DriverStanding(position: 3, points: 183, wins: 1, driverID: "hamilton", code: "HAM", givenName: "Lewis", familyName: "Hamilton", constructorID: "ferrari", constructorName: "Ferrari"),
             DriverStanding(position: 6, points: 112, wins: 1, driverID: "max_verstappen", code: "VER", givenName: "Max", familyName: "Verstappen", constructorID: "red_bull", constructorName: "Red Bull")
         ]
+        settings.migrateLegacyFavoriteIfNeeded(from: [])
+        try check(settings.favoriteDriverIDs.isEmpty, "empty standings do not pick a favorite")
         settings.migrateLegacyFavoriteIfNeeded(from: drivers)
-        try check(settings.isFavorite("max_verstappen"), "legacy favorite migration")
+        try check(settings.isFavorite("max_verstappen"), "legacy favorite migration survives an earlier empty standings load")
         settings.setFavorite("norris", enabled: true)
         try check(settings.favoriteDriverIDs == Set(["norris", "max_verstappen"]), "multiple driver favorites")
-        defaults.removePersistentDomain(forName: suiteName)
 
         let freshSuiteName = "F1LiveFreshInstallTests.\(ProcessInfo.processInfo.processIdentifier)"
         let freshDefaults = UserDefaults(suiteName: freshSuiteName)!
         freshDefaults.removePersistentDomain(forName: freshSuiteName)
+        defer { freshDefaults.removePersistentDomain(forName: freshSuiteName) }
         let freshSettings = SettingsStore(defaults: freshDefaults)
+        freshSettings.migrateLegacyFavoriteIfNeeded(from: [])
         freshSettings.migrateLegacyFavoriteIfNeeded(from: drivers)
-        try check(freshSettings.favoriteDriverIDs == Set(["hamilton"]), "Lewis Hamilton is the first-run favorite")
-        freshDefaults.removePersistentDomain(forName: freshSuiteName)
+        try check(freshSettings.favoriteDriverIDs == Set(["hamilton"]), "Lewis Hamilton is the first-run favorite even after empty off-season standings")
 
         try LoginItemSelfTests.run()
         try LiveTimingSelfTests.run()

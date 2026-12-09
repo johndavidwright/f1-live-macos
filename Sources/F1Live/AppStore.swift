@@ -90,7 +90,7 @@ final class SettingsStore: ObservableObject {
     }
 
     func migrateLegacyFavoriteIfNeeded(from standings: [DriverStanding]) {
-        guard needsFavoriteMigration else { return }
+        guard needsFavoriteMigration, !standings.isEmpty else { return }
         needsFavoriteMigration = false
         let query = (defaults.string(forKey: "highlightDriver") ?? "Lewis Hamilton")
             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -122,8 +122,11 @@ final class AppStore: ObservableObject {
     let openF1Account: OpenF1AccountController
     private let api: F1API
     private var started = false
+    private var startupCompleted = false
+    private var isDashboardVisible = false
     private var manualLiveChoice = false
     private var clockTask: Task<Void, Never>?
+    private var startupTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var liveTask: Task<Void, Never>?
     private var settingsSubscriptions: Set<AnyCancellable> = []
@@ -137,14 +140,12 @@ final class AppStore: ObservableObject {
         self.api = api
         openF1Account = OpenF1AccountController(api: api)
         notificationController = NotificationController(settings: settings)
-        settings.objectWillChange
-            .debounce(for: .milliseconds(500), scheduler: RunLoop.main)
-            .sink { [weak self] in self?.settingsDidChange() }
-            .store(in: &settingsSubscriptions)
+        bindSettings()
     }
 
     deinit {
         clockTask?.cancel()
+        startupTask?.cancel()
         refreshTask?.cancel()
         liveTask?.cancel()
     }
@@ -152,30 +153,24 @@ final class AppStore: ObservableObject {
     func start() {
         guard !started else { return }
         started = true
-        refreshTask = Task { [weak self] in
+        startupTask = Task { [weak self] in
             guard let self else { return }
             await self.openF1Account.refreshStatus()
             await self.notificationController.refreshStatus()
             await self.refresh(force: false)
-            while !Task.isCancelled {
-                let minutes = max(5, self.settings.refreshMinutes)
-                try? await Task.sleep(for: .seconds(minutes * 60))
-                if !Task.isCancelled { await self.refresh(force: false) }
-            }
+            guard !Task.isCancelled else { return }
+            self.startupCompleted = true
+            self.restartRefreshTask()
         }
-        clockTask = Task { [weak self] in
-            while !Task.isCancelled {
-                self?.tick()
-                try? await Task.sleep(for: .seconds(1))
-            }
-        }
-        liveTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self else { return }
-                await self.pollLiveIfNeeded()
-                try? await Task.sleep(for: .seconds(max(5, self.settings.liveRefreshSeconds)))
-            }
-        }
+        restartClockTask()
+        restartLiveTask()
+    }
+
+    func setDashboardVisible(_ visible: Bool) {
+        guard isDashboardVisible != visible else { return }
+        isDashboardVisible = visible
+        if visible { tick() }
+        if started { restartClockTask() }
     }
 
     func refresh(force: Bool = true) async {
@@ -189,7 +184,8 @@ final class AppStore: ObservableObject {
             isLoading = false
             if refreshRequestedWhileLoading {
                 refreshRequestedWhileLoading = false
-                Task {
+                Task { [weak self] in
+                    guard let self else { return }
                     await self.refresh(force: true)
                     await self.pollLiveIfNeeded(force: true)
                 }
@@ -197,7 +193,7 @@ final class AppStore: ObservableObject {
         }
         do {
             let fresh = try await api.loadDashboard(refreshMinutes: settings.refreshMinutes, force: force, now: now)
-            updateDashboard(fresh)
+            updateDashboard(fresh, replaceIfUnchanged: true)
             settings.migrateLegacyFavoriteIfNeeded(from: fresh.standings)
             synchronizeLiveSession()
             applyAutoLive()
@@ -210,18 +206,24 @@ final class AppStore: ObservableObject {
     func toggleLive() {
         liveMode.toggle()
         manualLiveChoice = true
-        if liveMode { Task { await pollLiveIfNeeded(force: true) } }
+        if started { restartClockTask() }
+        if liveMode {
+            Task { [weak self] in await self?.pollLiveIfNeeded(force: true) }
+        }
     }
 
     func setLiveMode(_ enabled: Bool) {
         liveMode = enabled
         manualLiveChoice = true
-        if enabled { Task { await pollLiveIfNeeded(force: true) } }
+        if started { restartClockTask() }
+        if enabled {
+            Task { [weak self] in await self?.pollLiveIfNeeded(force: true) }
+        }
     }
 
     var race: Race? { data?.race }
     var weekend: WeekendStatus {
-        if let session = displayLiveSession, session.usesRaceControlEnd {
+        if let session = displayLive?.session, session.usesRaceControlEnd {
             return WeekendStatus(label: "\(session.shortName) LIVE", kind: .live, session: session)
         }
         if let session = race?.liveSession(at: now), session.usesRaceControlEnd,
@@ -230,24 +232,29 @@ final class AppStore: ObservableObject {
         }
         return race?.weekendStatus(at: now) ?? WeekendStatus(label: "FORMULA 1", kind: .idle, session: nil)
     }
-    var activeFeedSession: RaceSession? {
+    var activeFeed: (race: Race, session: RaceSession)? {
         // A delayed race can still be running after the calendar's estimated
         // recap window. Keep discovering its feed even if the overview moved on.
         for race in data?.races.reversed() ?? [] {
-            if let session = race.liveFeedSession(at: now, completedSessions: completedLiveSessions) { return session }
+            if let session = race.liveFeedSession(at: now, completedSessions: completedLiveSessions) {
+                return (race, session)
+            }
         }
         return nil
     }
-    private var displayLiveSession: RaceSession? {
-        if let scheduled = race?.liveSession(at: now) {
+    var activeFeedSession: RaceSession? { activeFeed?.session }
+    var isDisplayingLiveSession: Bool { displayLive != nil }
+
+    private var displayLive: (race: Race, session: RaceSession)? {
+        if let race, let scheduled = race.liveSession(at: now) {
             if scheduled.usesRaceControlEnd, let key = scheduled.sessionKey, completedLiveSessions[key] != nil { return nil }
-            return scheduled
+            return (race, scheduled)
         }
         // Extend the live label only when the feed has actually supplied data;
         // the calendar alone cannot distinguish an overrun from a finished race.
-        if let session = activeFeedSession, session.usesRaceControlEnd,
-           let key = session.sessionKey, completedLiveSessions[key] == nil,
-           liveSessionKey == key, live.lastUpdateAt != nil || live.status.at != nil { return session }
+        if let feed = activeFeed, feed.session.usesRaceControlEnd,
+           let key = feed.session.sessionKey, completedLiveSessions[key] == nil,
+           liveSessionKey == key, live.lastUpdateAt != nil || live.status.at != nil { return feed }
         return nil
     }
     var liveWarning: String? {
@@ -262,13 +269,13 @@ final class AppStore: ObservableObject {
     var menuBarTitle: String {
         // The post-session buffer collects late updates without extending the
         // live label once the session has actually finished.
-        if displayLiveSession != nil { return "F1 LIVE" }
+        if isDisplayingLiveSession { return "F1 LIVE" }
         if let next = nextSession { return "F1 \(next.countdown(from: now))" }
         return isLoading ? "F1 …" : "F1"
     }
 
     var tooltip: String {
-        if let race, let session = displayLiveSession { return "\(race.name) — \(session.name) live" }
+        if let live = displayLive { return "\(live.race.name) — \(live.session.name) live" }
         if let next = nextSession {
             let start = next.dateOnly ? "on \(F1Formatting.longDate(next.startAt, dateOnly: true))" : "in \(next.countdown(from: now))"
             return "\(next.eventName) — \(next.name) \(start)"
@@ -289,12 +296,12 @@ final class AppStore: ObservableObject {
 
     func tick(at time: Date = Date()) {
         now = time
-        if let data { updateDashboard(data) }
+        if let data { updateDashboard(data, replaceIfUnchanged: false) }
         synchronizeLiveSession()
         applyAutoLive()
     }
 
-    private func updateDashboard(_ snapshot: DashboardData) {
+    private func updateDashboard(_ snapshot: DashboardData, replaceIfUnchanged: Bool) {
         let retainedRaceIndex = snapshot.races.firstIndex { race in
             guard let session = race.raceSession, let key = session.sessionKey else { return false }
             if let finishedAt = completedLiveSessions[key] {
@@ -307,7 +314,7 @@ final class AppStore: ObservableObject {
         let index = retainedRaceIndex ?? F1API.currentRaceIndex(in: snapshot.races, at: now, completedSessions: completedLiveSessions)
         let selectedRace = snapshot.races.indices.contains(index) ? snapshot.races[index] : nil
         if index == snapshot.raceIndex {
-            data = snapshot
+            if replaceIfUnchanged { data = snapshot }
         } else {
             let previous = data?.race?.id == selectedRace?.id ? data : nil
             data = DashboardData(races: snapshot.races, raceIndex: index, standings: snapshot.standings,
@@ -319,7 +326,7 @@ final class AppStore: ObservableObject {
         if selectedRace?.id != lastRaceID {
             lastRaceID = selectedRace?.id
             manualLiveChoice = false
-            if selectedRace?.raceSession?.sessionKey == nil || selectedRace?.raceSession?.sessionKey != liveSessionKey {
+            if (selectedRace?.raceSession?.sessionKey == nil || selectedRace?.raceSession?.sessionKey != liveSessionKey), liveMode {
                 liveMode = false
             }
         }
@@ -335,16 +342,85 @@ final class AppStore: ObservableObject {
 
     private func applyAutoLive() {
         guard settings.autoLive, !manualLiveChoice else { return }
-        guard let session = activeFeedSession, session.key == "race" else {
-            liveMode = false
-            return
+        let nextLiveMode: Bool
+        if let session = activeFeedSession, session.key == "race" {
+            let finished = session.sessionKey.flatMap { completedLiveSessions[$0] } != nil
+            nextLiveMode = openF1Account.hasCredentials
+                && (!finished || session.sessionKey == race?.raceSession?.sessionKey)
+        } else {
+            nextLiveMode = false
         }
-        let finished = session.sessionKey.flatMap { completedLiveSessions[$0] } != nil
-        liveMode = openF1Account.hasCredentials
-            && (!finished || session.sessionKey == race?.raceSession?.sessionKey)
+        if liveMode != nextLiveMode {
+            liveMode = nextLiveMode
+        }
     }
 
-    private func settingsDidChange() {
+    private func bindSettings() {
+        settings.$liveRefreshSeconds
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                guard let self, self.started else { return }
+                self.restartLiveTask()
+            }
+            .store(in: &settingsSubscriptions)
+
+        settings.$refreshMinutes
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                guard let self, self.started, self.startupCompleted else { return }
+                self.restartRefreshTask()
+            }
+            .store(in: &settingsSubscriptions)
+
+        settings.$autoLive
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                self?.applyAutoLive()
+            }
+            .store(in: &settingsSubscriptions)
+
+        let reminderChanges: [AnyPublisher<Void, Never>] = [
+            settings.$notifications.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            settings.$fantasyTeamLockReminders.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            settings.$notifyLeadMinutes.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            settings.$notifyRace.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            settings.$notifyQualifying.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            settings.$notifySprint.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            settings.$notifyPractice.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher()
+        ]
+        Publishers.MergeMany(reminderChanges)
+            .debounce(for: .milliseconds(500), scheduler: RunLoop.main)
+            .sink { [weak self] in self?.reminderSettingsDidChange() }
+            .store(in: &settingsSubscriptions)
+    }
+
+    private func reminderSettingsDidChange() {
+        if settings.hasReminderSelections, let data {
+            Task { [weak self] in
+                guard let self else { return }
+                await self.notificationController.schedule(data: data, now: self.now)
+            }
+        } else {
+            notificationController.clear()
+        }
+    }
+
+    private func restartRefreshTask() {
+        refreshTask?.cancel()
+        refreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let minutes = max(5, self.settings.refreshMinutes)
+                try? await Task.sleep(for: .seconds(minutes * 60))
+                if !Task.isCancelled { await self.refresh(force: false) }
+            }
+        }
+    }
+
+    private func restartLiveTask() {
         liveTask?.cancel()
         liveTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -353,11 +429,35 @@ final class AppStore: ObservableObject {
                 try? await Task.sleep(for: .seconds(max(5, self.settings.liveRefreshSeconds)))
             }
         }
-        if settings.hasReminderSelections, let data {
-            Task { await notificationController.schedule(data: data, now: now) }
-        } else {
-            notificationController.clear()
+    }
+
+    private func restartClockTask() {
+        clockTask?.cancel()
+        clockTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                self.tick()
+                let interval = self.nextClockInterval(from: self.now)
+                try? await Task.sleep(for: interval)
+            }
         }
+    }
+
+    private func nextClockInterval(from time: Date) -> Duration {
+        if isDashboardVisible || liveMode { return .seconds(1) }
+        var upcomingBoundaries: [Date] = []
+        if let next = nextSession, !next.dateOnly { upcomingBoundaries.append(next.startAt) }
+        if let liveEnd = displayLive?.session.endAt, liveEnd > time { upcomingBoundaries.append(liveEnd) }
+        if let raceEnd = race?.raceSession?.endAt {
+            let recapEnd = raceEnd.addingTimeInterval(Race.postRaceWindow)
+            if recapEnd > time { upcomingBoundaries.append(recapEnd) }
+        }
+        guard let earliest = upcomingBoundaries.min() else { return .seconds(30) }
+        let remaining = earliest.timeIntervalSince(time)
+        if remaining <= 65 { return .seconds(1) }
+        let untilMinuteBoundary = remaining.truncatingRemainder(dividingBy: 60)
+        let waitSeconds = untilMinuteBoundary > 0 ? Int(ceil(untilMinuteBoundary)) : 60
+        return .seconds(min(30, max(1, waitSeconds)))
     }
 
     func refreshNotificationStatus() async {
@@ -384,12 +484,12 @@ final class AppStore: ObservableObject {
                                              details: details, positionSince: live.positions.isEmpty ? nil : live.lastPositionPollAt, now: polledAt)
             guard !Task.isCancelled, liveSessionKey == key, activeFeedSession?.sessionKey == key else { return }
             live.merge(batch, polledAt: polledAt)
-            if session.usesRaceControlEnd, live.status.kind == "finished", let finishedAt = live.status.at {
+            if session.usesRaceControlEnd, live.status.kind == "finished" {
                 // Keep completion outside LiveTimingState so expiring the
                 // post-race buffer cannot reset it and restart the same feed.
-                completedLiveSessions[key] = completedLiveSessions[key] ?? finishedAt
+                completedLiveSessions[key] = completedLiveSessions[key] ?? (live.status.at ?? polledAt)
             }
-            if let data { updateDashboard(data) }
+            if let data { updateDashboard(data, replaceIfUnchanged: false) }
             liveError = batch.warning
             await openF1Account.refreshStatus()
         } catch is CancellationError {

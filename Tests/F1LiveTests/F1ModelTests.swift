@@ -93,6 +93,7 @@ import Testing
 @Test func liveDetailsKeepRefreshing() throws { try LiveTimingSelfTests.detailRefreshCadence() }
 @Test func liveFeedDetectsEmptyAndRepeatedResponses() throws { try LiveTimingSelfTests.emptyAndRepeatedResponses() }
 @Test func liveFeedHandlesTimestamps() throws { try LiveTimingSelfTests.timestampHandling() }
+@Test func liveFeedStatusFreshnessTiesAndFormatting() throws { try LiveTimingSelfTests.statusFreshnessTieBreakingAndFormatting() }
 @Test @MainActor func midraceTimingRecoversEveryDriver() async throws { try await LiveTimingRegressionSelfTests.joiningMidraceAndRecoveringAfterSleep() }
 @Test @MainActor func partialTimingFailuresPreserveSuccessfulFeeds() async throws { try await LiveTimingRegressionSelfTests.partialFailuresPreserveTiming() }
 @Test @MainActor func initialDetailFailureStillDisplaysTiming() async throws { try await LiveTimingRegressionSelfTests.initialDetailFailureStillShowsTower() }
@@ -113,3 +114,4 @@ import Testing
 @Test @MainActor func reminderPlanAndSupportLink() throws { try NotificationSelfTests.reminderPlanAndBugReport() }
 @Test @MainActor func fantasyTeamLockDeadlineAndReminders() async throws { try await NotificationSelfTests.fantasyTeamLockReminders() }
 @Test @MainActor func fantasyDisplayIsIndependentOfNotifications() async throws { try await NotificationSelfTests.fantasyDisplayAndNotificationsAreIndependent() }
+@Test @MainActor func multiRaceSessionRemindersStayUniqueAndIndependent() async throws { try await NotificationSelfTests.multiRaceRemindersAndIndependentDisable() }

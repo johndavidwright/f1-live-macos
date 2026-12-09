@@ -70,7 +70,7 @@ enum MenuBarSelfTests {
                 try check(store.race?.raceSession?.exactEnd == exactEnd, "race fixture uses the expected end source")
                 let finish = store.race!.raceSession!.endAt
                 store.tick(at: finish.addingTimeInterval(-1))
-                try check(store.menuBarTitle == "F1 LIVE", "the race stays live until its end")
+                try check(store.menuBarTitle == "F1 LIVE" && store.isDisplayingLiveSession, "the race stays live until its end")
 
                 // No refresh is needed to leave the finished race behind in
                 // the menu bar, even while its dashboard recap remains visible.
@@ -89,6 +89,7 @@ enum MenuBarSelfTests {
                         try check(store.weekend.kind == .finished, "the completed race stays visible throughout its recap window")
                     }
                     try check(store.menuBarTitle == (hasNextRace ? countdown : "F1"), "a finished race never supplies a past countdown")
+                    try check(!store.isDisplayingLiveSession, "menu bar live icon turns off once the race ends")
                     if hasNextRace {
                         try check(store.tooltip.hasPrefix("Mexico City Grand Prix — Practice 1 in "), "the tooltip names the next weekend and session")
                     }
@@ -145,6 +146,7 @@ enum MenuBarSelfTests {
             try check(store.tooltip.hasPrefix("Italian Grand Prix — Practice 3 in "), "tooltip also moves to the next session")
             if exactEnd {
                 try check(store.activeFeedSession?.key == "fp2", "late timing data can still arrive after the menu bar stops saying live")
+                try check(!store.isDisplayingLiveSession, "menu bar live icon does not stay active during the post-session buffer")
             }
             store.tick(at: finish.addingTimeInterval(20 * .minute))
             try check(store.menuBarTitle != "F1 LIVE", "the timing-feed buffer never reactivates the live label")

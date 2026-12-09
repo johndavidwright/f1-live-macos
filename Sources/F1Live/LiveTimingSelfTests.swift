@@ -5,6 +5,7 @@ enum LiveTimingSelfTests {
         try detailRefreshCadence()
         try emptyAndRepeatedResponses()
         try timestampHandling()
+        try statusFreshnessTieBreakingAndFormatting()
     }
 
     static func detailRefreshCadence() throws {
@@ -58,6 +59,46 @@ enum LiveTimingSelfTests {
         var undated = LiveTimingState()
         undated.merge(batch(at: nil), polledAt: start)
         try check(undated.lastUpdateAt == nil && undated.freshnessWarning(at: start, refreshSeconds: 12) != nil, "missing timestamps do not imply fresh timing")
+    }
+
+    static func statusFreshnessTieBreakingAndFormatting() throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var stopped = LiveTimingState()
+        stopped.merge(batch(at: start), polledAt: start)
+        stopped.merge(LiveBatch(positions: [], intervals: [], drivers: nil, pits: nil, currentLap: nil,
+                                raceControl: RaceControlStatus(label: "RED FLAG", kind: "stopped", at: start.addingTimeInterval(12))),
+                      polledAt: start.addingTimeInterval(12))
+        let empty = LiveBatch(positions: [], intervals: [], drivers: nil, pits: nil, currentLap: nil, raceControl: nil)
+        for offset in [24, 36, 48] {
+            stopped.merge(empty, polledAt: start.addingTimeInterval(TimeInterval(offset)))
+        }
+        try check(stopped.freshnessWarning(at: start.addingTimeInterval(600), refreshSeconds: 12) == nil,
+                  "red-flagged sessions do not emit false timing-delayed warnings")
+        stopped.merge(LiveBatch(positions: [], intervals: [], drivers: nil, pits: nil, currentLap: nil,
+                                raceControl: RaceControlStatus(label: "CHEQUERED FLAG", kind: "finished", at: start.addingTimeInterval(60))),
+                      polledAt: start.addingTimeInterval(60))
+        try check(stopped.freshnessWarning(at: start.addingTimeInterval(600), refreshSeconds: 12) == nil,
+                  "finished sessions do not emit false timing-delayed warnings")
+
+        var tied = LiveTimingState()
+        tied.merge(LiveBatch(
+            positions: [
+                TimedPosition(driverNumber: 44, position: 1, at: start),
+                TimedPosition(driverNumber: 1, position: 1, at: start),
+                TimedPosition(driverNumber: 16, position: 1, at: start)
+            ],
+            intervals: [], drivers: nil, pits: nil, currentLap: nil, raceControl: nil
+        ), polledAt: start)
+        try check(tied.rows.map(\.number) == [1, 16, 44], "equal positions break ties deterministically by driver number")
+
+        try check(LiveTimingState.gapText("NaN", leader: false) == "NAN", "NaN does not format as +nan")
+        try check(LiveTimingState.gapText("Infinity", leader: false) == "INFINITY", "Infinity does not format as +inf")
+        try check(LiveTimingState.gapText("-0.1", leader: false) == "-0.100", "negative numeric gap does not format as +-")
+
+        try check(F1Formatting.countdown(to: start.addingTimeInterval(45), from: start) == "<1m", "sub-minute countdown shows <1m instead of 0m")
+        try check(F1Formatting.countdown(to: start, from: start) == "0m", "zero remaining shows 0m")
+        let utcMidnight = ISO8601DateFormatter().date(from: "2026-09-06T00:00:00Z")!
+        try check(F1Formatting.shortDay(utcMidnight, dateOnly: true) == "SUN", "date-only formatting uses UTC rather than shifting backward in western timezones")
     }
 
     private static func batch(at time: Date?, details: Bool = false, lap: Int = 1) -> LiveBatch {

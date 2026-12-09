@@ -11,6 +11,7 @@ enum NotificationSelfTests {
         try reminderPlanAndBugReport()
         try await fantasyTeamLockReminders()
         try await fantasyDisplayAndNotificationsAreIndependent()
+        try await multiRaceRemindersAndIndependentDisable()
     }
 
     static func firstUseAndOptIn() async throws {
@@ -167,6 +168,68 @@ enum NotificationSelfTests {
         migrated.showFantasyLock = false
         migrated.fantasyTeamLockReminders = true
         try check(!SettingsStore(defaults: defaults).showFantasyLock, "an explicit display-off preference stays off")
+    }
+
+    static func multiRaceRemindersAndIndependentDisable() async throws {
+        let fixture = Fixture()
+        defer { fixture.cleanUp() }
+        fixture.service.currentPermission.authorization = .authorized
+        await fixture.controller.refreshStatus()
+        fixture.settings.notifications = true
+        fixture.settings.fantasyTeamLockReminders = true
+        fixture.settings.notifyQualifying = true
+        fixture.settings.notifyRace = true
+
+        let race1 = Race(
+            season: "2026", round: 13, name: "Italian Grand Prix", wikiURL: nil,
+            circuitID: "monza", circuitName: "Monza", circuitURL: nil, locality: "Monza", country: "Italy",
+            latitude: nil, longitude: nil,
+            sessions: [
+                RaceSession(key: "quali", shortName: "QUAL", name: "Qualifying", group: "Qualifying",
+                            startAt: fixture.now.addingTimeInterval(2 * .day), endAt: fixture.now.addingTimeInterval(2 * .day + .hour),
+                            dateOnly: false, exactEnd: true, sessionKey: nil),
+                RaceSession(key: "race", shortName: "RACE", name: "Race", group: "Race",
+                            startAt: fixture.now.addingTimeInterval(3 * .day), endAt: fixture.now.addingTimeInterval(3 * .day + 2 * .hour),
+                            dateOnly: false, exactEnd: true, sessionKey: nil)
+            ], meetingKey: nil
+        )
+        let race2 = Race(
+            season: "2026", round: 14, name: "Azerbaijan Grand Prix", wikiURL: nil,
+            circuitID: "baku", circuitName: "Baku", circuitURL: nil, locality: "Baku", country: "Azerbaijan",
+            latitude: nil, longitude: nil,
+            sessions: [
+                RaceSession(key: "quali", shortName: "QUAL", name: "Qualifying", group: "Qualifying",
+                            startAt: fixture.now.addingTimeInterval(9 * .day), endAt: fixture.now.addingTimeInterval(9 * .day + .hour),
+                            dateOnly: false, exactEnd: true, sessionKey: nil),
+                RaceSession(key: "race", shortName: "RACE", name: "Race", group: "Race",
+                            startAt: fixture.now.addingTimeInterval(10 * .day), endAt: fixture.now.addingTimeInterval(10 * .day + 2 * .hour),
+                            dateOnly: false, exactEnd: true, sessionKey: nil)
+            ], meetingKey: nil
+        )
+        let tbcRace = Race(
+            season: "2026", round: 15, name: "Singapore Grand Prix", wikiURL: nil,
+            circuitID: "marina_bay", circuitName: "Marina Bay", circuitURL: nil, locality: "Singapore", country: "Singapore",
+            latitude: nil, longitude: nil,
+            sessions: [
+                RaceSession(key: "race", shortName: "RACE", name: "Race", group: "Race",
+                            startAt: fixture.now.addingTimeInterval(17 * .day), endAt: fixture.now.addingTimeInterval(17 * .day + 2 * .hour),
+                            dateOnly: true, exactEnd: false, sessionKey: nil)
+            ], meetingKey: nil
+        )
+        let data = DashboardData(races: [race1, race2, tbcRace], raceIndex: 0, standings: [], qualifying: nil, raceDistance: nil, stale: false, lastUpdatedAt: fixture.now)
+        let planned = NotificationScheduler.reminders(data: data, settings: fixture.settings, now: fixture.now)
+        try check(Set(planned.map(\.id)).count == planned.count, "session reminders across multiple races must have unique IDs")
+        try check(!planned.contains { $0.id.contains("2026-15") }, "date-only sessions are not scheduled as notifications")
+
+        await fixture.controller.schedule(data: data, now: fixture.now)
+        let expectedCount = planned.count
+        try check(fixture.service.pending.count == expectedCount, "all multi-race reminders are scheduled without overwriting earlier weekends")
+        try check(fixture.service.pending.keys.contains { $0.contains("2026-13-race-start") }, "current race reminder survives later upcoming races")
+        try check(fixture.service.pending.keys.contains { $0.contains("2026-14-race-start") }, "next race reminder is also scheduled")
+
+        fixture.controller.disableReminders(for: .fantasyTeamLock)
+        try check(fixture.settings.notifications && !fixture.settings.fantasyTeamLockReminders, "disabling Fantasy leaves session reminders enabled")
+        try check(!fixture.service.pending.isEmpty, "disabling one reminder category does not wipe pending notifications while another remains enabled")
     }
 
     private static func check(_ condition: @autoclosure () -> Bool, _ label: String) throws {

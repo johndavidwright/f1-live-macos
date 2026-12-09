@@ -32,5 +32,5 @@ let package = Package(
             dependencies: ["F1Live"]
         )
     ],
-    swiftLanguageModes: [.v5]
+    swiftLanguageModes: [.v6]
 )

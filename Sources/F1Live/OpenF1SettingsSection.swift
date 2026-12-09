@@ -1,10 +1,15 @@
 import SwiftUI
 
+@MainActor
+private final class OpenF1CredentialDraft: ObservableObject {
+    @Published var clientID = ""
+    @Published var clientSecret = ""
+}
+
 struct OpenF1SettingsSection: View {
     @EnvironmentObject private var store: AppStore
     @ObservedObject var controller: OpenF1AccountController
-    @State private var clientID = ""
-    @State private var clientSecret = ""
+    @StateObject private var draft = OpenF1CredentialDraft()
 
     var body: some View {
         Section {
@@ -18,11 +23,25 @@ struct OpenF1SettingsSection: View {
                 .foregroundStyle(controller.errorMessage != nil ? Color.orange : .secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if !controller.isLoaded, controller.errorMessage != nil {
-                Button(controller.requiresAuthorization ? "Authorize Saved Credentials" : "Retry Keychain Access") {
-                    Task {
-                        let authorized = await controller.authorizeSavedCredentials()
-                        clientID = controller.clientID
-                        if authorized { await store.openF1CredentialsChanged() }
+                HStack {
+                    Button(controller.requiresAuthorization ? "Authorize Saved Credentials" : "Retry Keychain Access") {
+                        Task {
+                            let authorized = await controller.authorizeSavedCredentials()
+                            draft.clientID = controller.clientID
+                            if authorized { await store.openF1CredentialsChanged() }
+                        }
+                    }
+                    if controller.requiresAuthorization {
+                        Spacer()
+                        Button("Remove Credentials", role: .destructive) {
+                            Task {
+                                if await controller.removeCredentials() {
+                                    draft.clientID = ""
+                                    draft.clientSecret = ""
+                                    await store.openF1CredentialsChanged()
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -36,25 +55,25 @@ struct OpenF1SettingsSection: View {
         .disabled(controller.isBusy)
         .task {
             await controller.refreshStatus()
-            clientID = controller.clientID
+            if draft.clientID.isEmpty { draft.clientID = controller.clientID }
         }
-        .onDisappear { clientSecret = "" }
+        .onDisappear { draft.clientSecret = "" }
     }
 
     private var credentialFields: some View {
         Group {
-            TextField("Client ID", text: $clientID)
+            TextField("Client ID", text: $draft.clientID)
                 .autocorrectionDisabled()
-            SecureField("Client Secret", text: $clientSecret,
+            SecureField("Client Secret", text: $draft.clientSecret,
                         prompt: Text(controller.hasCredentials ? "Saved in Keychain" : "Enter your Client Secret"))
             HStack {
                 Button("Save & Test Connection") {
                     Task {
-                        let secret = clientSecret
-                        clientSecret = ""
-                        let saved = await controller.saveAndTest(clientID: clientID, clientSecret: secret)
+                        let secret = draft.clientSecret
+                        let saved = await controller.saveAndTest(clientID: draft.clientID, clientSecret: secret)
                         if saved {
-                            clientID = controller.clientID
+                            draft.clientID = controller.clientID
+                            draft.clientSecret = ""
                             await store.openF1CredentialsChanged()
                         }
                     }
@@ -65,8 +84,8 @@ struct OpenF1SettingsSection: View {
                     Button("Remove Credentials", role: .destructive) {
                         Task {
                             if await controller.removeCredentials() {
-                                clientID = ""
-                                clientSecret = ""
+                                draft.clientID = ""
+                                draft.clientSecret = ""
                                 await store.openF1CredentialsChanged()
                             }
                         }
@@ -78,8 +97,8 @@ struct OpenF1SettingsSection: View {
     }
 
     private var canSave: Bool {
-        let id = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !id.isEmpty && (!clientSecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let id = draft.clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !id.isEmpty && (!draft.clientSecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || (controller.hasCredentials && id == controller.clientID))
     }
 }

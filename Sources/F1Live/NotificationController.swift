@@ -163,8 +163,11 @@ final class NotificationController: ObservableObject {
 
     func disableReminders(for preference: ReminderPreference = .sessions) {
         if pendingPreference == preference { pendingPreference = nil }
+        scheduleID = UUID()
         setPreference(preference, enabled: false)
-        clear()
+        if !settings.hasReminderSelections {
+            clear()
+        }
     }
 
     private func setPreference(_ preference: ReminderPreference, enabled: Bool) {
@@ -221,17 +224,34 @@ enum NotificationScheduler {
         let races = [data.race].compactMap { $0 } + data.upcoming
         var requests: [SessionReminder] = []
         if settings.notifications {
-            let sessions = races.flatMap(\.sessions)
-                .filter { $0.startAt > now && settings.includes($0) }
-            for session in sessions {
-                for lead in settings.leadMinutes {
-                    let fireAt = session.startAt.addingTimeInterval(-TimeInterval(lead) * .minute)
-                    if fireAt > now {
-                        requests.append(SessionReminder(id: "\(session.id)-lead-\(lead)", fireAt: fireAt, title: "\(session.name) in \(lead) minutes", body: "Get ready for the next Formula 1 session."))
+            for race in races {
+                let sessions = race.sessions
+                    .filter { !$0.dateOnly && $0.startAt > now && settings.includes($0) }
+                for session in sessions {
+                    for lead in settings.leadMinutes {
+                        let fireAt = session.startAt.addingTimeInterval(-TimeInterval(lead) * .minute)
+                        if fireAt > now {
+                            requests.append(SessionReminder(
+                                id: "\(race.id)-\(session.id)-lead-\(lead)",
+                                fireAt: fireAt,
+                                title: "\(session.name) in \(lead) minutes",
+                                body: "Get ready for \(race.name)."
+                            ))
+                        }
                     }
+                    requests.append(SessionReminder(
+                        id: "\(race.id)-\(session.id)-start",
+                        fireAt: session.startAt,
+                        title: "\(session.name) is starting",
+                        body: "Open F1 Live from the menu bar for \(race.name)."
+                    ))
+                    requests.append(SessionReminder(
+                        id: "\(race.id)-\(session.id)-end",
+                        fireAt: session.endAt,
+                        title: "\(session.name) scheduled finish",
+                        body: "Results and standings for \(race.name) will refresh automatically."
+                    ))
                 }
-                requests.append(SessionReminder(id: "\(session.id)-start", fireAt: session.startAt, title: "\(session.name) is starting", body: "Open F1 Live from the menu bar for the latest session status."))
-                requests.append(SessionReminder(id: "\(session.id)-end", fireAt: session.endAt, title: "\(session.name) scheduled finish", body: "Results and standings will refresh automatically."))
             }
         }
         if settings.fantasyTeamLockReminders {

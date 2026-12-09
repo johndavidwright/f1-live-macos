@@ -30,6 +30,11 @@ enum F1HTTP {
         url.scheme == "https" && url.host == "api.openf1.org" && (url.port == nil || url.port == 443)
             && url.user == nil && url.password == nil
     }
+
+    static func isJolpica(_ url: URL) -> Bool {
+        url.scheme == "https" && url.host == "api.jolpi.ca" && (url.port == nil || url.port == 443)
+            && url.user == nil && url.password == nil
+    }
 }
 
 struct OpenF1Credentials: Codable, Sendable {
@@ -77,6 +82,13 @@ struct OpenF1Keychain: OpenF1CredentialStorage {
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
         let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
+            let item = query.merging(attributes) { _, new in new }
+            guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw OpenF1AuthError.keychain }
+        } else if status == errSecAuthFailed || status == errSecInteractionNotAllowed {
+            // An older ad-hoc build may own the item's read/update ACL; deleting
+            // and re-adding replaces it without needing the old secret.
+            let deleteStatus = SecItemDelete(query as CFDictionary)
+            guard deleteStatus == errSecSuccess || deleteStatus == errSecItemNotFound else { throw OpenF1AuthError.keychain }
             let item = query.merging(attributes) { _, new in new }
             guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw OpenF1AuthError.keychain }
         } else if status != errSecSuccess { throw OpenF1AuthError.keychain }
@@ -198,11 +210,11 @@ actor OpenF1Authentication {
         }
         do {
             let fresh = try await current.task.value
-            try Task.checkCancellation()
             guard revision == expected else { throw CancellationError() }
             token = fresh
             failure = nil
             if pending?.id == current.id { pending = nil }
+            try Task.checkCancellation()
             return (fresh.value, expected)
         } catch {
             guard revision == expected else { throw CancellationError() }

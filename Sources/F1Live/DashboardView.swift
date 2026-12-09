@@ -3,7 +3,10 @@ import SwiftUI
 
 struct DashboardView: View {
     static let windowWidth: CGFloat = 540
-    static let windowHeight: CGFloat = 860
+    static var windowHeight: CGFloat {
+        let visibleHeight = NSScreen.main?.visibleFrame.height ?? 860
+        return min(860, max(560, floor(visibleHeight - 48)))
+    }
 
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var settings: SettingsStore
@@ -15,20 +18,35 @@ struct DashboardView: View {
             Divider()
             Group {
                 if let data = store.data {
-                    ScrollView {
-                        if store.liveMode {
-                            LiveTimingView(data: data)
-                        } else if let race = data.race {
-                            RaceOverviewView(data: data, race: race)
-                        } else if let next = store.nextSession {
-                            NextSessionCountdownView(session: next, showsEvent: true)
-                                .padding(14)
-                        } else {
-                            ContentUnavailableView("Off season", systemImage: "calendar.badge.clock", description: Text("Waiting for the next Formula 1 calendar."))
-                                .frame(height: 520)
+                    VStack(spacing: 0) {
+                        if let errorMessage = store.errorMessage {
+                            HStack(spacing: 6) {
+                                Image(systemName: "exclamationmark.triangle")
+                                Text(errorMessage).lineLimit(2)
+                            }
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(.orange.opacity(0.1))
+                            Divider()
                         }
+                        ScrollView {
+                            if store.liveMode {
+                                LiveTimingView(data: data)
+                            } else if let race = data.race {
+                                RaceOverviewView(data: data, race: race)
+                            } else if let next = store.nextSession {
+                                NextSessionCountdownView(session: next, showsEvent: true)
+                                    .padding(14)
+                            } else {
+                                ContentUnavailableView("Off season", systemImage: "calendar.badge.clock", description: Text("Waiting for the next Formula 1 calendar."))
+                                    .frame(height: 520)
+                            }
+                        }
+                        .scrollIndicators(.visible)
                     }
-                    .scrollIndicators(.visible)
                 } else if store.isLoading {
                     ProgressView("Loading the season calendar…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -48,18 +66,12 @@ struct DashboardView: View {
         }
         .frame(width: Self.windowWidth, height: Self.windowHeight)
         .background(Color(nsColor: .windowBackgroundColor))
+        .onAppear { store.setDashboardVisible(true) }
+        .onDisappear { store.setDashboardVisible(false) }
         .overlay(alignment: .topTrailing) {
             if store.isLoading, store.data != nil {
                 ProgressView().controlSize(.small).padding(.top, 17).padding(.trailing, 154)
             }
-        }
-        .background {
-            Button("") { store.toggleLive() }
-                .keyboardShortcut(.return, modifiers: [])
-                .frame(width: 0, height: 0).opacity(0)
-            Button("") { Task { await store.refresh() } }
-                .keyboardShortcut("r", modifiers: [])
-                .frame(width: 0, height: 0).opacity(0)
         }
     }
 
@@ -80,6 +92,7 @@ struct DashboardView: View {
             }
             .buttonStyle(.bordered)
             .tint(store.liveMode ? .red : .secondary)
+            .keyboardShortcut(.return, modifiers: [])
             .help("Toggle the OpenF1 live timing tower (Return)")
         }
         .padding(.horizontal, 18)
@@ -104,6 +117,7 @@ struct DashboardView: View {
                 Image(systemName: "arrow.clockwise")
             }
             .buttonStyle(.plain)
+            .keyboardShortcut("r", modifiers: [])
             .help("Refresh (R)")
             Button {
                 updates.checkForUpdates()
@@ -183,7 +197,7 @@ private struct RaceOverviewView: View {
                 NextSessionCountdownView(session: next, showsEvent: next.eventName != race.name)
             }
             hero
-            DashboardSection("WEEKEND · \(F1Formatting.dateRange(race.weekendStartAt, race.weekendEndAt))") {
+            DashboardSection("WEEKEND · \(F1Formatting.dateRange(race.weekendStartAt, race.weekendEndAt, startDateOnly: race.sessions.first?.dateOnly ?? false, endDateOnly: race.sessions.last?.dateOnly ?? false))") {
                 VStack(spacing: 0) {
                     ForEach(race.sessions) { session in
                         SessionRowView(
@@ -254,8 +268,9 @@ private struct RaceOverviewView: View {
                 Text("\(race.locality) · \(race.country)").font(.caption.monospaced()).foregroundStyle(.tertiary)
                 Spacer().frame(height: 7)
                 Text("LIGHTS OUT").font(.caption2.monospaced()).tracking(1.2).foregroundStyle(.tertiary)
-                Text(F1Formatting.longDate(race.raceStartAt)).font(.callout.monospaced())
-                Text("\(F1Formatting.time(race.raceStartAt, twelveHour: settings.useTwelveHourTime)) your time · in \(F1Formatting.countdown(to: race.raceStartAt, from: store.now))")
+                let raceDateOnly = race.raceSession?.dateOnly ?? false
+                Text(F1Formatting.longDate(race.raceStartAt, dateOnly: raceDateOnly)).font(.callout.monospaced())
+                Text(lightsOutSubtitle(dateOnly: raceDateOnly))
                     .font(.caption.monospaced()).foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
@@ -263,6 +278,22 @@ private struct RaceOverviewView: View {
                 .frame(width: 124, height: 124)
         }
         .frame(maxWidth: .infinity, minHeight: 126, alignment: .leading)
+    }
+
+    private func lightsOutSubtitle(dateOnly: Bool) -> String {
+        if dateOnly { return "Start time TBC" }
+        let startTime = "\(F1Formatting.time(race.raceStartAt, twelveHour: settings.useTwelveHourTime)) your time"
+        if store.weekend.kind == .live, store.weekend.session?.key == "race" {
+            return "\(startTime) · underway"
+        }
+        if let raceSession = race.raceSession {
+            switch raceSession.state(at: store.now) {
+            case .live: return "\(startTime) · underway"
+            case .done: return "\(startTime) · finished"
+            case .soon, .upcoming: break
+            }
+        }
+        return "\(startTime) · in \(F1Formatting.countdown(to: race.raceStartAt, from: store.now))"
     }
 }
 
@@ -294,11 +325,12 @@ private struct LiveTimingView: View {
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 16) {
-            if let session = store.activeFeedSession {
+            if let feed = store.activeFeed {
+                let session = feed.session
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(session.name.uppercased()).font(.title2.monospaced().weight(.bold))
-                        Text(data.race?.name ?? "Formula 1").font(.callout.monospaced()).foregroundStyle(.secondary)
+                        Text(feed.race.name).font(.callout.monospaced()).foregroundStyle(.secondary)
                     }
                     Spacer()
                     VStack(alignment: .trailing, spacing: 4) {
@@ -306,7 +338,8 @@ private struct LiveTimingView: View {
                             .font(.caption.monospaced().weight(.bold))
                             .foregroundStyle(statusColour)
                         if store.live.currentLap > 0 {
-                            Text(data.raceDistance.map { "LAP \(store.live.currentLap) / \($0)" } ?? "LAP \(store.live.currentLap)")
+                            let distance = session.key == "race" && feed.race.id == data.race?.id ? data.raceDistance : nil
+                            Text(distance.map { "LAP \(store.live.currentLap) / \($0)" } ?? "LAP \(store.live.currentLap)")
                                 .font(.headline.monospaced())
                         }
                     }
@@ -445,7 +478,7 @@ private struct SessionRowView: View {
                 if showsFantasyLock { FantasyLockBadge() }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Text(F1Formatting.shortDay(session.startAt)).foregroundStyle(.tertiary).frame(width: 34)
+            Text(F1Formatting.shortDay(session.startAt, dateOnly: session.dateOnly)).foregroundStyle(.tertiary).frame(width: 34)
             Text(session.dateOnly ? "—" : F1Formatting.time(session.startAt, twelveHour: settings.useTwelveHourTime)).frame(width: 64, alignment: .leading)
             Text(stateText)
                 .font(.caption2.monospaced().weight(.medium))
@@ -456,7 +489,13 @@ private struct SessionRowView: View {
         .padding(.horizontal, 10).padding(.vertical, 5)
         .background(state == .live ? Color.red.opacity(0.1) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
         .accessibilityElement(children: showsFantasyLock ? .contain : .combine)
-        .accessibilityLabel("\(session.name), \(stateText), \(F1Formatting.longDate(session.startAt)) at \(F1Formatting.time(session.startAt, twelveHour: settings.useTwelveHourTime))")
+        .accessibilityLabel(accessibilityDescription)
+    }
+
+    private var accessibilityDescription: String {
+        let dateText = F1Formatting.longDate(session.startAt, dateOnly: session.dateOnly)
+        if session.dateOnly { return "\(session.name), \(stateText), \(dateText), time to be confirmed" }
+        return "\(session.name), \(stateText), \(dateText) at \(F1Formatting.time(session.startAt, twelveHour: settings.useTwelveHourTime))"
     }
 
     private var stateText: String {
@@ -490,8 +529,14 @@ private struct UpcomingRaceView: View {
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 3) {
-                Text("\(F1Formatting.date(race.raceStartAt)) · \(F1Formatting.time(race.raceStartAt, twelveHour: settings.useTwelveHourTime))")
-                Text("in \(F1Formatting.countdown(to: race.raceStartAt, from: store.now, compact: true))").foregroundStyle(.tertiary)
+                let dateOnly = race.raceSession?.dateOnly ?? false
+                if dateOnly {
+                    Text(F1Formatting.date(race.raceStartAt, dateOnly: true))
+                    Text("Time TBC").foregroundStyle(.tertiary)
+                } else {
+                    Text("\(F1Formatting.date(race.raceStartAt)) · \(F1Formatting.time(race.raceStartAt, twelveHour: settings.useTwelveHourTime))")
+                    Text("in \(F1Formatting.countdown(to: race.raceStartAt, from: store.now, compact: true))").foregroundStyle(.tertiary)
+                }
             }
         }
         .font(.caption.monospaced())
@@ -589,12 +634,23 @@ private struct CircuitImage: View {
     }
 }
 
+@MainActor
 enum ResourceLocator {
+    private static var circuitCache: [String: NSImage] = [:]
+
     static func circuitImage(named filename: String) -> NSImage? {
-        if let url = Bundle.main.url(forResource: filename, withExtension: nil, subdirectory: "Circuits"), let image = NSImage(contentsOf: url) { return image }
-        let development = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent("Sources/F1Live/Resources/Circuits").appendingPathComponent(filename)
-        return NSImage(contentsOf: development)
+        if let cached = circuitCache[filename] { return cached }
+        let image: NSImage?
+        if let url = Bundle.main.url(forResource: filename, withExtension: nil, subdirectory: "Circuits"),
+           let bundled = NSImage(contentsOf: url) {
+            image = bundled
+        } else {
+            let development = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                .appendingPathComponent("Sources/F1Live/Resources/Circuits").appendingPathComponent(filename)
+            image = NSImage(contentsOf: development)
+        }
+        if let image { circuitCache[filename] = image }
+        return image
     }
 }
 
