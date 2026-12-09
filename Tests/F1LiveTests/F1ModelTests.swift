@@ -77,6 +77,15 @@ import Testing
     }
 }
 
+@Test func localSessionTimeUsesTheSelectedHourCycle() {
+    let start = ISO8601DateFormatter().date(from: "2027-02-24T04:00:00Z")!
+    let locale = Locale(identifier: "en_US")
+    let timeZone = TimeZone(identifier: "America/Chicago")!
+    #expect(F1Formatting.time(start, twelveHour: false, locale: locale, timeZone: timeZone) == "22:00")
+    let twelveHourTime = F1Formatting.time(start, twelveHour: true, locale: locale, timeZone: timeZone)
+    #expect(twelveHourTime.hasPrefix("10:00") && twelveHourTime.hasSuffix("PM"))
+}
+
 @Test @MainActor func loginItemSettingsFollowSystemState() throws {
     try LoginItemSelfTests.run()
 }

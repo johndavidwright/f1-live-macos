@@ -389,8 +389,11 @@ extension String {
 }
 
 enum F1Formatting {
-    static func time(_ date: Date, twelveHour: Bool) -> String {
-        date.formatted(Date.FormatStyle(date: .omitted, time: .shortened).hour(twelveHour ? .defaultDigits(amPM: .abbreviated) : .twoDigits(amPM: .omitted)))
+    static func time(_ date: Date, twelveHour: Bool, locale: Locale = .autoupdatingCurrent, timeZone: TimeZone = .autoupdatingCurrent) -> String {
+        var components = Locale.Components(locale: locale)
+        components.hourCycle = twelveHour ? .oneToTwelve : .zeroToTwentyThree
+        let format = Date.FormatStyle(date: .omitted, time: .shortened, locale: Locale(components: components), timeZone: timeZone)
+        return date.formatted(format)
     }
 
     static func date(_ date: Date) -> String {
