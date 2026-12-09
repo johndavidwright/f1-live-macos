@@ -1,10 +1,12 @@
-# F1 Live 0.2.8
+# F1 Live 0.2.9
 
 Preview release for macOS 14 or later, supporting Apple-silicon and Intel Macs.
 
 ## Highlights
 
-- Builds F1 Live with Xcode 27.2 and the macOS 27.2 SDK.
+- Adds a countdown at the top of the dashboard with the next session’s name and local start time.
+- Keeps the countdown going in the off-season. The dashboard and menu bar use OpenF1’s schedule for pre-season testing and for upcoming sessions while the next race calendar loads.
+- Shows session times in the 12- or 24-hour format selected in Settings.
 
 F1 Live remains free. The calendar, standings, circuit maps, qualifying results, countdowns, Fantasy deadlines, and reminders work without an OpenF1 account. OpenF1 subscriptions are managed directly by OpenF1.
 
