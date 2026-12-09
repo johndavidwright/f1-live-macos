@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import F1Live
 
@@ -67,6 +68,24 @@ import Testing
     #expect(F1Formatting.countdown(to: start.addingTimeInterval(.day + 3 * .hour), from: start, compact: true) == "1d 3h")
 }
 
+@Test func dateOnlyCountdownFollowsTheLocalDay() {
+    let formatter = ISO8601DateFormatter()
+    let scheduledDay = formatter.date(from: "2027-03-12T00:00:00Z")!
+    let timeZone = TimeZone(identifier: "America/Chicago")!
+    for (now, days) in [("2027-03-12T05:59:59Z", 1), ("2027-03-12T06:00:00Z", 0), ("2027-03-13T06:00:00Z", -1)] {
+        #expect(F1Formatting.daysUntil(scheduledDay, from: formatter.date(from: now)!, timeZone: timeZone) == days)
+    }
+}
+
+@Test func localSessionTimeUsesTheSelectedHourCycle() {
+    let start = ISO8601DateFormatter().date(from: "2027-02-24T04:00:00Z")!
+    let locale = Locale(identifier: "en_US")
+    let timeZone = TimeZone(identifier: "America/Chicago")!
+    #expect(F1Formatting.time(start, twelveHour: false, locale: locale, timeZone: timeZone) == "22:00")
+    let twelveHourTime = F1Formatting.time(start, twelveHour: true, locale: locale, timeZone: timeZone)
+    #expect(twelveHourTime.hasPrefix("10:00") && twelveHourTime.hasSuffix("PM"))
+}
+
 @Test @MainActor func loginItemSettingsFollowSystemState() throws {
     try LoginItemSelfTests.run()
 }
@@ -83,6 +102,7 @@ import Testing
 @Test @MainActor func delayedRaceReconnectsAfterColdLaunch() async throws { try await LiveTimingRegressionSelfTests.delayedRaceReconnectsAutomatically() }
 @Test @MainActor func menuBarReturnsToCountdownWhenSessionEnds() async throws { try await MenuBarSelfTests.sessionEndRestoresCountdown() }
 @Test @MainActor func menuBarCountsDownToNextWeekendAfterRaceEnds() async throws { try await MenuBarSelfTests.raceEndRestoresCountdown() }
+@Test @MainActor func offSeasonCountsDownToTestingAndTheOpener() async throws { try await MenuBarSelfTests.offSeasonCountsDownToTestingAndTheOpener() }
 @Test func openF1AccessErrorsAndRecovery() async throws { try await F1APISelfTests.run() }
 @Test @MainActor func optionalOpenF1Credentials() async throws { try await OpenF1AuthSelfTests.run() }
 @Test @MainActor func notificationsRequireOptIn() async throws { try await NotificationSelfTests.firstUseAndOptIn() }

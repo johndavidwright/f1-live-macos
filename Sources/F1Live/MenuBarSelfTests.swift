@@ -2,6 +2,44 @@ import Foundation
 
 enum MenuBarSelfTests {
     @MainActor
+    static func offSeasonCountsDownToTestingAndTheOpener() async throws {
+        for hasJolpicaOpener in [false, true] {
+            let cache = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let suiteName = "F1LiveOffSeasonTests.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suiteName)!
+            defer {
+                defaults.removePersistentDomain(forName: suiteName)
+                try? FileManager.default.removeItem(at: cache)
+            }
+            let client = CachedHTTPClient(transport: { request in
+                let url = request.url!
+                let body: String
+                switch url.path {
+                case "/ergast/f1/current/races": body = raceEndCalendar(hasNextRace: false)
+                case "/ergast/f1/2027/races":
+                    body = hasJolpicaOpener ? seasonOpener : "{\"MRData\":{\"RaceTable\":{\"Races\":[]}}}"
+                case "/v1/sessions" where url.query == "year=2027": body = offSeasonSessions
+                case "/v1/meetings" where url.query == "year=2027": body = offSeasonMeetings
+                default: body = "[]"
+                }
+                return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }, cacheDirectory: cache, auth: OpenF1Authentication(storage: MemoryOpenF1Credentials()))
+            let store = AppStore(settings: SettingsStore(defaults: defaults), api: F1API(client: client))
+            store.tick(at: date("2026-12-08T12:00:00Z"))
+            await store.refresh()
+            try check(store.errorMessage == nil, "the dashboard loads between seasons")
+            try check(store.nextSession?.eventName == "Pre-Season Testing · Bahrain" && store.nextSession?.name == "Day 1",
+                      "the countdown includes pre-season testing before the first race weekend")
+            try check(store.menuBarTitle == "F1 77d 16h", "the menu bar counts down to testing across the year boundary")
+
+            store.tick(at: date("2027-02-24T04:00:00Z"))
+            try check(store.nextSession?.eventName == "Bahrain Grand Prix" && store.nextSession?.name == "Practice 1",
+                      "the countdown skips cancelled sessions and advances to the opener without refreshing")
+            try check((store.race != nil) == hasJolpicaOpener, "the fallback doesn't replace the race dashboard")
+        }
+    }
+
+    @MainActor
     static func raceEndRestoresCountdown() async throws {
         for exactEnd in [true, false] {
             for hasNextRace in [true, false] {
@@ -140,6 +178,27 @@ enum MenuBarSelfTests {
     private static let raceEndSessions = """
     [{"session_key":42,"meeting_key":10,"session_type":"Race","session_name":"Race",
       "date_start":"2026-10-25T20:00:00Z","date_end":"2026-10-25T22:00:00Z"}]
+    """
+
+    private static let seasonOpener = """
+    {"MRData":{"RaceTable":{"Races":[{
+      "season":"2027","round":"1","raceName":"Bahrain Grand Prix",
+      "Circuit":{"circuitId":"bahrain","circuitName":"Bahrain International Circuit","Location":{"locality":"Sakhir","country":"Bahrain"}},
+      "date":"2027-03-14","time":"15:00:00Z","FirstPractice":{"date":"2027-03-12","time":"11:30:00Z"}
+    }]}}}
+    """
+
+    private static let offSeasonMeetings = """
+    [{"meeting_key":1,"meeting_name":"Pre-Season Testing","country_name":"Bahrain"},
+     {"meeting_key":2,"meeting_name":"Bahrain Grand Prix"},
+     {"meeting_key":3,"meeting_name":"Cancelled Test","is_cancelled":true}]
+    """
+
+    private static let offSeasonSessions = """
+    [{"session_key":10,"meeting_key":1,"session_type":"Practice","session_name":"Day 1","date_start":"2027-02-24T04:00:00Z"},
+     {"session_key":11,"meeting_key":1,"session_type":"Practice","session_name":"Day 2","date_start":"2027-02-25T04:00:00Z","is_cancelled":true},
+     {"session_key":12,"meeting_key":3,"session_type":"Practice","session_name":"Day 1","date_start":"2027-02-28T04:00:00Z"},
+     {"session_key":13,"meeting_key":2,"session_type":"Practice","session_name":"Practice 1","date_start":"2027-03-12T11:30:00Z"}]
     """
 
     private static let calendar = """

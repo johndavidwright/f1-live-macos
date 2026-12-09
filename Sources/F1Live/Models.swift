@@ -160,6 +160,29 @@ struct QualifyingResult: Sendable {
     let positions: [QualifyingPosition]
 }
 
+struct UpcomingSession: Sendable {
+    let eventName: String
+    let name: String
+    let startAt: Date
+    var dateOnly = false
+
+    func isUpcoming(at now: Date) -> Bool {
+        dateOnly ? F1Formatting.daysUntil(startAt, from: now) >= 0 : startAt > now
+    }
+
+    func countdown(from now: Date, showsSeconds: Bool = false) -> String {
+        if dateOnly {
+            let days = F1Formatting.daysUntil(startAt, from: now)
+            return days > 0 ? "\(days)d" : "Today"
+        }
+        if showsSeconds {
+            let seconds = max(0, ceil(startAt.timeIntervalSince(now)))
+            return Duration.seconds(seconds).formatted(.units(allowed: [.days, .hours, .minutes, .seconds], width: .narrow))
+        }
+        return F1Formatting.countdown(to: startAt, from: now)
+    }
+}
+
 struct DashboardData: Sendable {
     let races: [Race]
     let raceIndex: Int
@@ -169,11 +192,22 @@ struct DashboardData: Sendable {
     let stale: Bool
     let lastUpdatedAt: Date
     var liveUnavailableReason: String? = nil
+    var supplementalSessions: [UpcomingSession] = []
 
     var race: Race? { races.indices.contains(raceIndex) ? races[raceIndex] : nil }
     var upcoming: [Race] {
         guard raceIndex >= 0 else { return [] }
         return Array(races.dropFirst(raceIndex + 1).prefix(3))
+    }
+
+    func nextSession(at now: Date) -> UpcomingSession? {
+        let raceSession = races.lazy.flatMap { race in
+            race.sessions.lazy.map {
+                UpcomingSession(eventName: race.name, name: $0.name, startAt: $0.startAt, dateOnly: $0.dateOnly)
+            }
+        }.first { $0.isUpcoming(at: now) }
+        let supplementalSession = supplementalSessions.first { $0.isUpcoming(at: now) }
+        return [raceSession, supplementalSession].compactMap { $0 }.min { $0.startAt < $1.startAt }
     }
 }
 
@@ -355,16 +389,31 @@ extension String {
 }
 
 enum F1Formatting {
-    static func time(_ date: Date, twelveHour: Bool) -> String {
-        date.formatted(Date.FormatStyle(date: .omitted, time: .shortened).hour(twelveHour ? .defaultDigits(amPM: .abbreviated) : .twoDigits(amPM: .omitted)))
+    static func time(_ date: Date, twelveHour: Bool, locale: Locale = .autoupdatingCurrent, timeZone: TimeZone = .autoupdatingCurrent) -> String {
+        var components = Locale.Components(locale: locale)
+        components.hourCycle = twelveHour ? .oneToTwelve : .zeroToTwentyThree
+        let format = Date.FormatStyle(date: .omitted, time: .shortened, locale: Locale(components: components), timeZone: timeZone)
+        return date.formatted(format)
     }
 
     static func date(_ date: Date) -> String {
         date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
     }
 
-    static func longDate(_ date: Date) -> String {
-        date.formatted(.dateTime.weekday(.wide).day().month(.abbreviated).year())
+    static func longDate(_ date: Date, dateOnly: Bool = false) -> String {
+        var format = Date.FormatStyle.dateTime.weekday(.wide).day().month(.abbreviated).year()
+        if dateOnly { format.timeZone = .gmt }
+        return date.formatted(format)
+    }
+
+    static func daysUntil(_ date: Date, from now: Date, timeZone: TimeZone = .autoupdatingCurrent) -> Int {
+        // The calendar encodes a date without a start time as UTC midnight.
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = .gmt
+        var local = utc
+        local.timeZone = timeZone
+        let today = utc.date(from: local.dateComponents([.year, .month, .day], from: now)) ?? now
+        return utc.dateComponents([.day], from: today, to: utc.startOfDay(for: date)).day ?? 0
     }
 
     static func shortDay(_ date: Date) -> String {

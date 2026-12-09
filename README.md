@@ -4,7 +4,8 @@ A native macOS menu-bar port of [marconn01/live-f1](https://github.com/marconn01
 
 ## Features
 
-- Menu-bar countdown to the next session, with a live indicator during sessions
+- Next-session countdown in the dashboard and menu bar, including pre-season testing when the schedule is available
+- Live menu-bar indicator during sessions
 - Next race, local-time weekend schedule, circuit map, qualifying grid, upcoming races, and driver standings
 - Top-five standings plus any number of favorite drivers, with Lewis Hamilton selected by default on first launch
 - OpenF1 timing tower with positions, intervals, gaps, laps, pit-stop counts, and race-control status when the feed is accessible

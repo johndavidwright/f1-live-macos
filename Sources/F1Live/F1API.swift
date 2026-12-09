@@ -189,7 +189,6 @@ final class F1API: @unchecked Sendable {
     func loadDashboard(refreshMinutes: Int, force: Bool = false, now: Date = Date()) async throws -> DashboardData {
         var calendarPayload = try await fetch("\(base)/current/races/?format=json&limit=100", key: "calendar-current", ttl: 12 * .hour, force: force)
         var races = try parseRaces(calendarPayload.data)
-        guard !races.isEmpty else { throw F1APIError.noData("The season calendar is empty.") }
 
         var raceIndex = Self.currentRaceIndex(in: races, at: now)
         if raceIndex < 0, let year = Int(races.last?.season ?? "") {
@@ -201,10 +200,10 @@ final class F1API: @unchecked Sendable {
             }
         }
 
-        let season = races.first?.season ?? String(Calendar.current.component(.year, from: now))
+        let season = races.first?.season ?? String(Calendar(identifier: .gregorian).component(.year, from: now))
         async let sessionsPayload: Result<HTTPPayload, Error> = {
             do {
-                return .success(try await self.fetch("https://api.openf1.org/v1/sessions?year=\(season)", key: "openf1-sessions-\(season)", ttl: 6 * .hour, force: force))
+                return .success(try await self.fetchOpenF1Sessions(for: season, force: force))
             } catch { return .failure(error) }
         }()
         async let standingsPayload = try? fetch("\(base)/\(season)/driverstandings/?format=json&limit=100", key: "driver-standings-\(season)", ttl: TimeInterval(max(5, refreshMinutes)) * .minute, force: force)
@@ -219,6 +218,40 @@ final class F1API: @unchecked Sendable {
             raceIndex = Self.currentRaceIndex(in: races, at: now)
         }
         let standings = (try? standingsResult.map { try parseStandings($0.data) }) ?? []
+
+        // Jolpica doesn't include testing and can lag the next season's schedule.
+        let supplementalSeason: String?
+        if races.isEmpty || (raceIndex == 0 && now < races[0].weekendStartAt) {
+            supplementalSeason = season
+        } else if raceIndex < 0 {
+            supplementalSeason = Int(season).map { String($0 + 1) }
+        } else {
+            supplementalSeason = nil
+        }
+        var supplementalSessions: [UpcomingSession] = []
+        var supplementalPayloads: [HTTPPayload] = []
+        if let supplementalSeason {
+            let schedule: HTTPPayload?
+            if supplementalSeason == season {
+                schedule = sessionResult
+            } else {
+                schedule = try? await fetchOpenF1Sessions(for: supplementalSeason, force: force)
+            }
+            if let schedule,
+               let sessions = try? parseOpenF1Sessions(schedule.data), sessions.contains(where: { $0.startAt > now }),
+               let meetings = try? await fetch("https://api.openf1.org/v1/meetings?year=\(supplementalSeason)",
+                                               key: "openf1-meetings-\(supplementalSeason)", ttl: 12 * .hour, force: force),
+               let names = try? parseOpenF1MeetingNames(meetings.data, testingOnly: raceIndex >= 0) {
+                supplementalSessions = sessions.compactMap { session in
+                    guard session.startAt > now, let key = session.meetingKey, let name = names[key] else { return nil }
+                    return UpcomingSession(eventName: name, name: session.name, startAt: session.startAt)
+                }
+                if !supplementalSessions.isEmpty { supplementalPayloads = [schedule, meetings] }
+            }
+        }
+        guard !races.isEmpty || !supplementalSessions.isEmpty else {
+            throw F1APIError.noData("The season calendar is empty.")
+        }
 
         var qualifying: QualifyingResult?
         var distance: Int?
@@ -241,7 +274,7 @@ final class F1API: @unchecked Sendable {
             }
         }
 
-        let payloads = [calendarPayload, sessionResult, standingsResult].compactMap { $0 } + detailPayloads
+        let payloads = [calendarPayload, sessionResult, standingsResult].compactMap { $0 } + detailPayloads + supplementalPayloads
         return DashboardData(
             races: races,
             raceIndex: raceIndex,
@@ -250,7 +283,8 @@ final class F1API: @unchecked Sendable {
             raceDistance: distance,
             stale: payloads.contains(where: \.stale),
             lastUpdatedAt: payloads.map(\.fetchedAt).max() ?? now,
-            liveUnavailableReason: liveUnavailableReason
+            liveUnavailableReason: liveUnavailableReason,
+            supplementalSessions: supplementalSessions
         )
     }
 
@@ -329,6 +363,10 @@ final class F1API: @unchecked Sendable {
     private func fetch(_ string: String, key: String, ttl: TimeInterval, force: Bool) async throws -> HTTPPayload {
         guard let url = URL(string: string) else { throw F1APIError.invalidURL }
         return try await client.get(url, cacheKey: key, ttl: ttl, force: force)
+    }
+
+    private func fetchOpenF1Sessions(for season: String, force: Bool) async throws -> HTTPPayload {
+        try await fetch("https://api.openf1.org/v1/sessions?year=\(season)", key: "openf1-sessions-\(season)", ttl: 6 * .hour, force: force)
     }
 
     private func makeOpenF1URL(_ path: String, _ items: [String: String]) throws -> URL {
@@ -426,6 +464,17 @@ private extension F1API {
         enum CodingKeys: String, CodingKey {
             case sessionKey = "session_key", meetingKey = "meeting_key", sessionType = "session_type"
             case sessionName = "session_name", dateStart = "date_start", dateEnd = "date_end", isCancelled = "is_cancelled"
+        }
+    }
+
+    struct OpenMeetingDTO: Decodable {
+        let meetingKey: Int
+        let name: String
+        let country: String?
+        let isCancelled: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case meetingKey = "meeting_key", name = "meeting_name", country = "country_name", isCancelled = "is_cancelled"
         }
     }
 
@@ -570,6 +619,16 @@ private extension F1API {
             guard row.isCancelled != true, let start = parseISO(row.dateStart) else { return nil }
             return OpenF1Session(sessionKey: row.sessionKey, meetingKey: row.meetingKey, type: row.sessionType, name: row.sessionName, startAt: start, endAt: row.dateEnd.flatMap(parseISO))
         }.sorted { $0.startAt < $1.startAt }
+    }
+
+    func parseOpenF1MeetingNames(_ data: Data, testingOnly: Bool) throws -> [Int: String] {
+        let meetings = try decoder.decode([OpenMeetingDTO].self, from: data)
+        return meetings.reduce(into: [:]) { names, meeting in
+            let isTesting = meeting.name.localizedCaseInsensitiveContains("test")
+            guard meeting.isCancelled != true, !testingOnly || isTesting else { return }
+            let location = isTesting ? meeting.country.map { " · \($0)" } ?? "" : ""
+            names[meeting.meetingKey] = meeting.name + location
+        }
     }
 
     func parseStandings(_ data: Data) throws -> [DriverStanding] {
