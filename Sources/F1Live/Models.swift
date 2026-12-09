@@ -308,6 +308,7 @@ struct LiveTimingState: Sendable {
     }
 
     func freshnessWarning(at now: Date, refreshSeconds: Int) -> String? {
+        if status.kind == "finished" || status.kind == "stopped" { return nil }
         if consecutiveEmptyPolls >= 3 {
             return "Timing delayed · no data in the last few polls."
         }
@@ -339,7 +340,7 @@ struct LiveTimingState: Sendable {
                 pitStops: pit.count,
                 updatedAt: [split?.at, item.at].compactMap { $0 }.max()
             )
-        }.sorted { $0.position < $1.position }
+        }.sorted { ($0.position, $0.number) < ($1.position, $1.number) }
     }
 
     mutating func merge(_ batch: LiveBatch, polledAt: Date) {
@@ -373,7 +374,9 @@ struct LiveTimingState: Sendable {
     static func gapText(_ raw: String?, leader: Bool) -> String {
         if leader { return "LEADER" }
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return "—" }
-        if let number = Double(raw) { return String(format: "+%.3f", number) }
+        if let number = Double(raw), number.isFinite {
+            return number >= 0 ? String(format: "+%.3f", number) : String(format: "%.3f", number)
+        }
         return raw.uppercased()
     }
 }
@@ -396,14 +399,12 @@ enum F1Formatting {
         return date.formatted(format)
     }
 
-    static func date(_ date: Date) -> String {
-        date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+    static func date(_ date: Date, dateOnly: Bool = false) -> String {
+        date.formatted(applyingUTC(.dateTime.weekday(.abbreviated).day().month(.abbreviated), dateOnly: dateOnly))
     }
 
     static func longDate(_ date: Date, dateOnly: Bool = false) -> String {
-        var format = Date.FormatStyle.dateTime.weekday(.wide).day().month(.abbreviated).year()
-        if dateOnly { format.timeZone = .gmt }
-        return date.formatted(format)
+        date.formatted(applyingUTC(.dateTime.weekday(.wide).day().month(.abbreviated).year(), dateOnly: dateOnly))
     }
 
     static func daysUntil(_ date: Date, from now: Date, timeZone: TimeZone = .autoupdatingCurrent) -> Int {
@@ -416,29 +417,33 @@ enum F1Formatting {
         return utc.dateComponents([.day], from: today, to: utc.startOfDay(for: date)).day ?? 0
     }
 
-    static func shortDay(_ date: Date) -> String {
-        date.formatted(.dateTime.weekday(.abbreviated)).uppercased()
+    static func shortDay(_ date: Date, dateOnly: Bool = false) -> String {
+        date.formatted(applyingUTC(.dateTime.weekday(.abbreviated), dateOnly: dateOnly)).uppercased()
     }
 
-    static func dateRange(_ start: Date, _ end: Date) -> String {
-        let startText = start.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
-        let endText = end.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+    static func dateRange(_ start: Date, _ end: Date, startDateOnly: Bool = false, endDateOnly: Bool = false) -> String {
+        let startText = date(start, dateOnly: startDateOnly)
+        let endText = date(end, dateOnly: endDateOnly)
         return "\(startText) – \(endText)"
     }
 
+    private static func applyingUTC(_ style: Date.FormatStyle, dateOnly: Bool) -> Date.FormatStyle {
+        guard dateOnly else { return style }
+        var adjusted = style
+        adjusted.timeZone = .gmt
+        return adjusted
+    }
+
     static func countdown(to date: Date, from now: Date, compact: Bool = false) -> String {
+        _ = compact
         let remaining = max(0, Int(date.timeIntervalSince(now)))
         let days = remaining / 86_400
         let hours = (remaining % 86_400) / 3_600
         let minutes = (remaining % 3_600) / 60
-        if compact {
-            if days > 0 { return "\(days)d \(hours)h" }
-            if hours > 0 { return "\(hours)h \(minutes)m" }
-            return "\(minutes)m"
-        }
         if days > 0 { return "\(days)d \(hours)h" }
         if hours > 0 { return "\(hours)h \(minutes)m" }
-        return "\(minutes)m"
+        if minutes > 0 { return "\(minutes)m" }
+        return remaining > 0 ? "<1m" : "0m"
     }
 
     static func ago(_ date: Date?, now: Date) -> String {

@@ -53,6 +53,7 @@ struct SettingsView: View {
                         set: { updates.setAutomaticallyChecksForUpdates($0) }
                     )
                 )
+                .disabled(!updates.isAvailable)
                 Toggle(
                     "Automatically download and install updates",
                     isOn: Binding(
@@ -103,11 +104,14 @@ struct SettingsView: View {
                             .disabled(settings.favoriteDriverIDs.isEmpty)
                     }
                     .font(.caption)
-                } else {
+                } else if store.isLoading || store.data == nil {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
                         Text("Loading drivers…").foregroundStyle(.secondary)
                     }
+                } else {
+                    Text("Driver standings are not available yet.")
+                        .foregroundStyle(.secondary)
                 }
             } header: {
                 Text("Favorite Drivers")

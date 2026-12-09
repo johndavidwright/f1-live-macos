@@ -138,6 +138,10 @@ enum OpenF1AuthSelfTests {
         let restarted = OpenF1Authentication(storage: storage, transport: { try await server.send($0) })
         let summary = try await restarted.status()
         try check(summary.clientID == "demo" && !summary.connected, "relaunch finds credentials without claiming they were tested")
+        let restartedClient = CachedHTTPClient(transport: { try await server.send($0) }, auth: restarted)
+        _ = try await restartedClient.live(feedURL)
+        let afterLive = try await restarted.status()
+        try check(afterLive.connected, "a successful authenticated live poll marks the connection verified")
         let retested = await controller.saveAndTest(clientID: "demo", clientSecret: "")
         try check(retested && controller.isConnected, "testing saved credentials does not require retyping the secret")
 
@@ -272,6 +276,18 @@ enum OpenF1AuthSelfTests {
         _ = try await client.live(feedURL)
         try check(storage.readInteractions == [false, true, true], "approved credentials stay in memory during subsequent refreshes")
         try await checkTokenCount(server, 1, "explicit authorization tests the saved account once")
+
+        // Users must also be able to remove credentials when Keychain approval is pending.
+        let blockedStorage = MemoryOpenF1Credentials()
+        try blockedStorage.save(OpenF1Credentials(clientID: "stale-client", clientSecret: "stale-secret"))
+        blockedStorage.requiresApproval = true
+        let blockedAuth = OpenF1Authentication(storage: blockedStorage, transport: { try await server.send($0) })
+        let blockedController = OpenF1AccountController(api: F1API(client: CachedHTTPClient(transport: { try await server.send($0) }, auth: blockedAuth)))
+        await blockedController.refreshStatus()
+        try check(blockedController.requiresAuthorization, "pending approval state is surfaced")
+        let removedWhileBlocked = await blockedController.removeCredentials()
+        try check(removedWhileBlocked && !blockedController.requiresAuthorization && !blockedController.hasCredentials,
+                  "credentials can be removed without first granting Keychain read approval")
     }
 
     @MainActor
@@ -306,7 +322,7 @@ enum OpenF1AuthSelfTests {
         let actual = await server.tokenCount
         try check(actual == count, label)
     }
-    private static func expect<E: Error & Equatable>(_ expected: E, operation: () async throws -> Void) async throws {
+    private static func expect<E: Error & Equatable>(_ expected: E, operation: @Sendable () async throws -> Void) async throws {
         do { try await operation(); throw SelfTestError.failed("expected a classified error") }
         catch let error as E { try check(error == expected, "error has the expected category") }
     }

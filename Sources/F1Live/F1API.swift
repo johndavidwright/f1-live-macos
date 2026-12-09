@@ -60,25 +60,33 @@ actor CachedHTTPClient {
     func get(_ url: URL, cacheKey: String, ttl: TimeInterval, force: Bool = false) async throws -> HTTPPayload {
         let cacheURL = cacheDirectory.appendingPathComponent(safeFilename(cacheKey)).appendingPathExtension("json")
         let cached = readCache(at: cacheURL)
-        if !force, let cached, Date().timeIntervalSince(cached.fetchedAt) < ttl {
+        let now = clock()
+        if !force, let cached, now.timeIntervalSince(cached.fetchedAt) < ttl {
             return cached
         }
 
+        let data: Data
         do {
-            guard url.scheme == "https", ["api.jolpi.ca", "api.openf1.org"].contains(url.host) else {
+            guard F1HTTP.isJolpica(url) || F1HTTP.isOpenF1(url) else {
                 throw F1APIError.invalidURL
             }
-            let (data, response) = try await request(url)
+            let (fetchedData, response) = try await request(url)
             try validate(response, for: url)
-            guard data.count <= maximumBytes else { throw F1APIError.oversizedResponse }
-            try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
-            try data.write(to: cacheURL, options: .atomic)
-            return HTTPPayload(data: data, fetchedAt: Date(), stale: false)
+            guard fetchedData.count <= maximumBytes else { throw F1APIError.oversizedResponse }
+            data = fetchedData
         } catch {
             if error is CancellationError { throw error }
             if let cached { return HTTPPayload(data: cached.data, fetchedAt: cached.fetchedAt, stale: true) }
             throw error
         }
+
+        // Persist cache on a best-effort basis so local disk errors never
+        // discard freshly fetched API data.
+        do {
+            try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+            try data.write(to: cacheURL, options: .atomic)
+        } catch {}
+        return HTTPPayload(data: data, fetchedAt: clock(), stale: false)
     }
 
     func live(_ url: URL) async throws -> Data {
@@ -147,6 +155,9 @@ actor CachedHTTPClient {
             }
             if (200..<300).contains(http.statusCode) {
                 openF1AccessRetryAt = nil
+                if authorization.token != nil {
+                    try? await openF1Auth.markVerified(revision: authorization.revision)
+                }
             }
             return (data, response)
         }
@@ -173,11 +184,12 @@ actor CachedHTTPClient {
     }
 }
 
-final class F1API: @unchecked Sendable {
+final class F1API: Sendable {
+    private static let isoWithFractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let isoStandard = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+
     private let client: CachedHTTPClient
     let openF1Auth: OpenF1Authentication
-    private let decoder = JSONDecoder()
-    private let base = "https://api.jolpi.ca/ergast/f1"
 
     init(client: CachedHTTPClient = CachedHTTPClient()) {
         self.client = client
@@ -187,12 +199,18 @@ final class F1API: @unchecked Sendable {
     func testOpenF1Connection() async throws { try await client.testOpenF1Connection() }
 
     func loadDashboard(refreshMinutes: Int, force: Bool = false, now: Date = Date()) async throws -> DashboardData {
-        var calendarPayload = try await fetch("\(base)/current/races/?format=json&limit=100", key: "calendar-current", ttl: 12 * .hour, force: force)
+        var calendarPayload = try await fetch(
+            try makeJolpicaURL(["current", "races"], query: ["format": "json", "limit": "100"]),
+            key: "calendar-current",
+            ttl: 12 * .hour,
+            force: force
+        )
         var races = try parseRaces(calendarPayload.data)
 
         var raceIndex = Self.currentRaceIndex(in: races, at: now)
         if raceIndex < 0, let year = Int(races.last?.season ?? "") {
-            if let next = try? await fetch("\(base)/\(year + 1)/races/?format=json&limit=100", key: "calendar-\(year + 1)", ttl: 12 * .hour, force: force),
+            if let nextURL = try? makeJolpicaURL(["\(year + 1)", "races"], query: ["format": "json", "limit": "100"]),
+               let next = try? await fetch(nextURL, key: "calendar-\(year + 1)", ttl: 12 * .hour, force: force),
                let parsed = try? parseRaces(next.data), !parsed.isEmpty {
                 calendarPayload = next
                 races = parsed
@@ -200,13 +218,16 @@ final class F1API: @unchecked Sendable {
             }
         }
 
-        let season = races.first?.season ?? String(Calendar(identifier: .gregorian).component(.year, from: now))
+        let season = Self.validatedSeason(races.first?.season) ?? String(Calendar(identifier: .gregorian).component(.year, from: now))
         async let sessionsPayload: Result<HTTPPayload, Error> = {
             do {
                 return .success(try await self.fetchOpenF1Sessions(for: season, force: force))
             } catch { return .failure(error) }
         }()
-        async let standingsPayload = try? fetch("\(base)/\(season)/driverstandings/?format=json&limit=100", key: "driver-standings-\(season)", ttl: TimeInterval(max(5, refreshMinutes)) * .minute, force: force)
+        async let standingsPayload: HTTPPayload? = {
+            guard let url = try? self.makeJolpicaURL([season, "driverstandings"], query: ["format": "json", "limit": "100"]) else { return nil }
+            return try? await self.fetch(url, key: "driver-standings-\(season)", ttl: TimeInterval(max(5, refreshMinutes)) * .minute, force: force)
+        }()
         let (sessionOutcome, standingsResult) = await (sessionsPayload, standingsPayload)
         let sessionResult = try? sessionOutcome.get()
         let liveUnavailableReason: String?
@@ -239,8 +260,8 @@ final class F1API: @unchecked Sendable {
             }
             if let schedule,
                let sessions = try? parseOpenF1Sessions(schedule.data), sessions.contains(where: { $0.startAt > now }),
-               let meetings = try? await fetch("https://api.openf1.org/v1/meetings?year=\(supplementalSeason)",
-                                               key: "openf1-meetings-\(supplementalSeason)", ttl: 12 * .hour, force: force),
+               let meetingsURL = try? makeOpenF1URL("meetings", ["year": supplementalSeason]),
+               let meetings = try? await fetch(meetingsURL, key: "openf1-meetings-\(supplementalSeason)", ttl: 12 * .hour, force: force),
                let names = try? parseOpenF1MeetingNames(meetings.data, testingOnly: raceIndex >= 0) {
                 supplementalSessions = sessions.compactMap { session in
                     guard session.startAt > now, let key = session.meetingKey, let name = names[key] else { return nil }
@@ -260,9 +281,14 @@ final class F1API: @unchecked Sendable {
             let race = races[raceIndex]
             async let qualifyingPayload: HTTPPayload? = {
                 guard let session = race.qualifyingSession, session.state(at: now) == .done else { return nil }
-                return try? await self.fetch("\(self.base)/\(season)/\(race.round)/qualifying/?format=json", key: "qualifying-\(season)-\(race.round)", ttl: 15 * .minute, force: force)
+                guard let url = try? self.makeJolpicaURL([season, "\(race.round)", "qualifying"], query: ["format": "json"]) else { return nil }
+                return try? await self.fetch(url, key: "qualifying-\(season)-\(race.round)", ttl: 15 * .minute, force: force)
             }()
-            async let distancePayload = try? fetch("\(base)/circuits/\(race.circuitID)/results/1/?format=json&limit=100", key: "distance-\(race.circuitID)", ttl: 30 * .day, force: force)
+            async let distancePayload: HTTPPayload? = {
+                guard let circuitID = Self.validatedCircuitID(race.circuitID),
+                      let url = try? self.makeJolpicaURL(["circuits", circuitID, "results", "1"], query: ["format": "json", "limit": "100"]) else { return nil }
+                return try? await self.fetch(url, key: "distance-\(circuitID)", ttl: 30 * .day, force: force)
+            }()
             let (qPayload, dPayload) = await (qualifyingPayload, distancePayload)
             if let qPayload {
                 qualifying = try? parseQualifying(qPayload.data)
@@ -274,15 +300,20 @@ final class F1API: @unchecked Sendable {
             }
         }
 
-        let payloads = [calendarPayload, sessionResult, standingsResult].compactMap { $0 } + detailPayloads + supplementalPayloads
+        // Only treat primary Jolpica data (or supplemental OpenF1 data when the
+        // calendar itself is empty) as offline/stale; an unauthenticated OpenF1
+        // session-metadata fallback should not mark an online race dashboard offline.
+        let primaryPayloads = [calendarPayload, standingsResult].compactMap { $0 } + detailPayloads
+            + (races.isEmpty ? supplementalPayloads : [])
+        let allPayloads = primaryPayloads + [sessionResult].compactMap { $0 } + supplementalPayloads
         return DashboardData(
             races: races,
             raceIndex: raceIndex,
             standings: standings,
             qualifying: qualifying,
             raceDistance: distance,
-            stale: payloads.contains(where: \.stale),
-            lastUpdatedAt: payloads.map(\.fetchedAt).max() ?? now,
+            stale: primaryPayloads.contains(where: \.stale),
+            lastUpdatedAt: allPayloads.map(\.fetchedAt).max() ?? now,
             liveUnavailableReason: liveUnavailableReason,
             supplementalSessions: supplementalSessions
         )
@@ -291,11 +322,9 @@ final class F1API: @unchecked Sendable {
     func loadLive(sessionKey: Int, refreshSeconds: Int, currentLap: Int,
                   details: Set<LiveDetail> = Set(LiveDetail.allCases), positionSince: Date? = nil,
                   now: Date = Date()) async throws -> LiveBatch {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        let upper = formatter.string(from: now.addingTimeInterval(1))
+        let upper = Self.isoStandard.format(now.addingTimeInterval(1))
         let intervalWindow = TimeInterval(max(20, refreshSeconds * 2 + 5))
-        let intervalLower = formatter.string(from: now.addingTimeInterval(-intervalWindow))
+        let intervalLower = Self.isoStandard.format(now.addingTimeInterval(-intervalWindow))
         let session = ["session_key": "\(sessionKey)"]
         var unavailable: [String] = []
 
@@ -323,7 +352,7 @@ final class F1API: @unchecked Sendable {
         // has not changed recently. Subsequent polls overlap the last successful
         // query, covering sleep/outages without downloading the whole session.
         if let positionSince {
-            positionItems["date>"] = formatter.string(from: positionSince.addingTimeInterval(-intervalWindow))
+            positionItems["date>"] = Self.isoStandard.format(positionSince.addingTimeInterval(-intervalWindow))
         }
         let positions = try await load("position", label: "positions", items: positionItems, decode: parsePositions)
         let intervals = try await load("intervals", label: "intervals",
@@ -360,20 +389,52 @@ final class F1API: @unchecked Sendable {
         )
     }
 
-    private func fetch(_ string: String, key: String, ttl: TimeInterval, force: Bool) async throws -> HTTPPayload {
-        guard let url = URL(string: string) else { throw F1APIError.invalidURL }
-        return try await client.get(url, cacheKey: key, ttl: ttl, force: force)
+    private func fetch(_ url: URL, key: String, ttl: TimeInterval, force: Bool) async throws -> HTTPPayload {
+        try await client.get(url, cacheKey: key, ttl: ttl, force: force)
+    }
+
+    private func makeJolpicaURL(_ segments: [String], query: [String: String]) throws -> URL {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "api.jolpi.ca"
+        for segment in segments {
+            guard !segment.isEmpty, segment != ".", segment != "..",
+                  !segment.contains("/"), !segment.contains("?"), !segment.contains("#") else {
+                throw F1APIError.invalidURL
+            }
+        }
+        components.path = "/ergast/f1/" + segments.joined(separator: "/") + "/"
+        components.queryItems = query.sorted { $0.key < $1.key }.map(URLQueryItem.init)
+        guard let url = components.url, F1HTTP.isJolpica(url) else { throw F1APIError.invalidURL }
+        return url
     }
 
     private func fetchOpenF1Sessions(for season: String, force: Bool) async throws -> HTTPPayload {
-        try await fetch("https://api.openf1.org/v1/sessions?year=\(season)", key: "openf1-sessions-\(season)", ttl: 6 * .hour, force: force)
+        let url = try makeOpenF1URL("sessions", ["year": season])
+        return try await fetch(url, key: "openf1-sessions-\(season)", ttl: 6 * .hour, force: force)
     }
 
     private func makeOpenF1URL(_ path: String, _ items: [String: String]) throws -> URL {
-        var parts = URLComponents(string: "https://api.openf1.org/v1/\(path)")
-        parts?.queryItems = items.sorted { $0.key < $1.key }.map(URLQueryItem.init)
-        guard let url = parts?.url else { throw F1APIError.invalidURL }
+        var parts = URLComponents()
+        parts.scheme = "https"
+        parts.host = "api.openf1.org"
+        parts.path = "/v1/\(path)"
+        parts.queryItems = items.sorted { $0.key < $1.key }.map(URLQueryItem.init)
+        guard let url = parts.url, F1HTTP.isOpenF1(url) else { throw F1APIError.invalidURL }
         return url
+    }
+
+    static func validatedSeason(_ raw: String?) -> String? {
+        guard let raw, raw.count == 4, raw.unicodeScalars.allSatisfy({ ("0"..."9").contains($0) }) else { return nil }
+        return raw
+    }
+
+    static func validatedCircuitID(_ raw: String) -> String? {
+        guard !raw.isEmpty, raw.count <= 64,
+              raw.unicodeScalars.allSatisfy({
+                  ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0) || $0 == "_" || $0 == "-"
+              }) else { return nil }
+        return raw
     }
 
     static func currentRaceIndex(in races: [Race], at now: Date, completedSessions: [Int: Date] = [:]) -> Int {
@@ -572,8 +633,12 @@ private extension F1API {
         }
     }
 
+    func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        try JSONDecoder().decode(type, from: data)
+    }
+
     func parseRaces(_ data: Data) throws -> [Race] {
-        let rows = try decoder.decode(RacesEnvelope.self, from: data).MRData.RaceTable.Races
+        let rows = try decode(RacesEnvelope.self, from: data).MRData.RaceTable.Races
         let specs: [(String, String, String, String, KeyPath<RaceDTO, StampDTO?>)] = [
             ("fp1", "FP1", "Practice 1", "Practice", \.FirstPractice),
             ("fp2", "FP2", "Practice 2", "Practice", \.SecondPractice),
@@ -615,14 +680,14 @@ private extension F1API {
     }
 
     func parseOpenF1Sessions(_ data: Data) throws -> [OpenF1Session] {
-        try decoder.decode([OpenSessionDTO].self, from: data).compactMap { row in
+        try decode([OpenSessionDTO].self, from: data).compactMap { row in
             guard row.isCancelled != true, let start = parseISO(row.dateStart) else { return nil }
             return OpenF1Session(sessionKey: row.sessionKey, meetingKey: row.meetingKey, type: row.sessionType, name: row.sessionName, startAt: start, endAt: row.dateEnd.flatMap(parseISO))
         }.sorted { $0.startAt < $1.startAt }
     }
 
     func parseOpenF1MeetingNames(_ data: Data, testingOnly: Bool) throws -> [Int: String] {
-        let meetings = try decoder.decode([OpenMeetingDTO].self, from: data)
+        let meetings = try decode([OpenMeetingDTO].self, from: data)
         return meetings.reduce(into: [:]) { names, meeting in
             let isTesting = meeting.name.localizedCaseInsensitiveContains("test")
             guard meeting.isCancelled != true, !testingOnly || isTesting else { return }
@@ -632,7 +697,7 @@ private extension F1API {
     }
 
     func parseStandings(_ data: Data) throws -> [DriverStanding] {
-        let rows = try decoder.decode(StandingsEnvelope.self, from: data).MRData.StandingsTable.StandingsLists.first?.DriverStandings ?? []
+        let rows = try decode(StandingsEnvelope.self, from: data).MRData.StandingsTable.StandingsLists.first?.DriverStandings ?? []
         return rows.enumerated().map { index, row in
             let team = row.Constructors.last
             return DriverStanding(
@@ -645,7 +710,7 @@ private extension F1API {
     }
 
     func parseQualifying(_ data: Data) throws -> QualifyingResult? {
-        guard let race = try decoder.decode(QualifyingEnvelope.self, from: data).MRData.RaceTable.Races.first else { return nil }
+        guard let race = try decode(QualifyingEnvelope.self, from: data).MRData.RaceTable.Races.first else { return nil }
         let rows = race.QualifyingResults.enumerated().map { index, row in
             QualifyingPosition(
                 position: Int(row.position) ?? index + 1, driverID: row.Driver.driverId,
@@ -659,23 +724,23 @@ private extension F1API {
     }
 
     func parseRaceDistance(_ data: Data) throws -> Int? {
-        let rows = try decoder.decode(RacesEnvelope.self, from: data).MRData.RaceTable.Races
+        let rows = try decode(RacesEnvelope.self, from: data).MRData.RaceTable.Races
         return rows.last?.Results?.first.flatMap { Int($0.laps) }
     }
 
     func parsePositions(_ data: Data) throws -> [TimedPosition] {
-        try decoder.decode([PositionDTO].self, from: data).map { TimedPosition(driverNumber: $0.driverNumber, position: $0.position, at: $0.date.flatMap(parseISO)) }
+        try decode([PositionDTO].self, from: data).map { TimedPosition(driverNumber: $0.driverNumber, position: $0.position, at: $0.date.flatMap(parseISO)) }
     }
 
     func parseIntervals(_ data: Data) throws -> [TimedInterval] {
-        try decoder.decode([IntervalDTO].self, from: data).map {
+        try decode([IntervalDTO].self, from: data).map {
             TimedInterval(driverNumber: $0.driverNumber, interval: $0.interval?.text, gapToLeader: $0.gapToLeader?.text, at: $0.date.flatMap(parseISO))
         }
     }
 
     func parseDrivers(_ data: Data) throws -> [Int: LiveDriver] {
         var result: [Int: LiveDriver] = [:]
-        for row in try decoder.decode([LiveDriverDTO].self, from: data) {
+        for row in try decode([LiveDriverDTO].self, from: data) {
             result[row.driverNumber] = LiveDriver(
                 number: row.driverNumber, acronym: row.nameAcronym ?? "", fullName: row.fullName ?? "",
                 teamName: row.teamName ?? "", teamColour: row.teamColour ?? ""
@@ -686,7 +751,7 @@ private extension F1API {
 
     func parsePits(_ data: Data) throws -> [Int: PitSummary] {
         var result: [Int: PitSummary] = [:]
-        for row in try decoder.decode([PitDTO].self, from: data) {
+        for row in try decode([PitDTO].self, from: data) {
             var item = result[row.driverNumber] ?? PitSummary()
             item.count += 1
             if let lap = row.lapNumber, lap >= (item.lastLap ?? 0) { item.lastLap = lap; item.lastDuration = row.pitDuration }
@@ -696,11 +761,11 @@ private extension F1API {
     }
 
     func parseCurrentLap(_ data: Data) throws -> Int? {
-        try decoder.decode([LapDTO].self, from: data).map(\.lapNumber).max()
+        try decode([LapDTO].self, from: data).map(\.lapNumber).max()
     }
 
     func parseRaceControl(_ data: Data) throws -> RaceControlStatus? {
-        let rows = try decoder.decode([ControlDTO].self, from: data)
+        let rows = try decode([ControlDTO].self, from: data)
         let ordered = rows.enumerated().map { (row: $0.element, at: $0.element.date.flatMap(parseISO), order: $0.offset) }
             .sorted {
                 if $0.at == $1.at { return $0.order > $1.order }
@@ -745,18 +810,12 @@ private extension F1API {
 
     func parseErgast(date: String, time: String?) -> (date: Date, dateOnly: Bool)? {
         if let time, let parsed = parseISO("\(date)T\(time)") { return (parsed, false) }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.date(from: date).map { ($0, true) }
+        guard date.count == 10, let parsed = try? Self.isoStandard.parse("\(date)T00:00:00Z") else { return nil }
+        return (parsed, true)
     }
 
     func parseISO(_ value: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let value = formatter.date(from: value) { return value }
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: value)
+        if let parsed = try? Self.isoWithFractional.parse(value) { return parsed }
+        return try? Self.isoStandard.parse(value)
     }
 }

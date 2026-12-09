@@ -5,14 +5,15 @@ script_directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 project_directory=$(dirname "$script_directory")
 source_icon="$project_directory/Assets/AppIcon.png"
 iconset_directory="$project_directory/.build/AppIcon.iconset"
-output_icon="$project_directory/Sources/F1Live/Resources/AppIcon.icns"
+output_icon="${1:-$project_directory/Sources/F1Live/Resources/AppIcon.icns}"
 
 if [ ! -f "$source_icon" ]; then
   printf 'Missing icon master: %s\n' "$source_icon" >&2
   exit 1
 fi
 
-mkdir -p "$iconset_directory"
+rm -rf "$iconset_directory"
+mkdir -p "$iconset_directory" "$(dirname "$output_icon")"
 
 make_icon() {
   size=$1

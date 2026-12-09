@@ -6,6 +6,7 @@ enum F1APISelfTests {
         try await cachedSessionsSurviveAccessRestrictions()
         try await unavailableSessionsStillShowTheScheduledSession()
         try await otherHTTPResponses()
+        try await urlValidationAndCacheResilience()
     }
 
     static func accessRestrictionsAndRecovery() async throws {
@@ -98,6 +99,59 @@ enum F1APISelfTests {
         }
     }
 
+    static func urlValidationAndCacheResilience() async throws {
+        try check(F1API.validatedSeason("2026") == "2026", "valid 4-digit season passes validation")
+        try check(F1API.validatedSeason("2026&session_key=latest") == nil, "season with query injection is rejected")
+        try check(F1API.validatedSeason("../2026") == nil, "season with path traversal is rejected")
+        try check(F1API.validatedCircuitID("albert_park") == "albert_park", "standard circuit ID passes validation")
+        try check(F1API.validatedCircuitID("../monza") == nil, "circuit ID with traversal is rejected")
+        try check(F1API.validatedCircuitID("monza?foo=bar") == nil, "circuit ID with query injection is rejected")
+
+        // Unwritable cache directory must not discard fresh network data.
+        let blockingFile = FileManager.default.temporaryDirectory.appendingPathComponent("F1LiveUnwritable-\(UUID().uuidString)")
+        try Data("occupied".utf8).write(to: blockingFile)
+        defer { try? FileManager.default.removeItem(at: blockingFile) }
+        let clock = TestClock()
+        let stub = StubHTTP(status: 200)
+        let unwritableClient = CachedHTTPClient(
+            transport: { try await stub.get($0.url!) },
+            cacheDirectory: blockingFile,
+            clock: { clock.now },
+            auth: OpenF1Authentication(storage: MemoryOpenF1Credentials())
+        )
+        let fresh = try await unwritableClient.get(sessionsURL, cacheKey: "sessions", ttl: 300, force: false)
+        try check(!fresh.stale && fresh.fetchedAt == clock.now && fresh.data == Data("[]".utf8),
+                  "cache write failures preserve fresh network responses and use injected clock")
+
+        // Cached OpenF1 sessions falling back on 401 must not mark an online Jolpica dashboard stale.
+        let calendar = """
+        {"MRData":{"RaceTable":{"Races":[{
+          "season":"2026&evil=1","round":"14","raceName":"Italian Grand Prix",
+          "Circuit":{"circuitId":"../monza","circuitName":"Monza","Location":{"locality":"Monza","country":"Italy"}},
+          "date":"2026-09-06","time":"13:00:00Z"
+        }]}}}
+        """
+        let cache = temporaryCache()
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let dashboardStub = StubHTTP(status: 200, calendar: calendar)
+        let client = CachedHTTPClient(
+            transport: { try await dashboardStub.get($0.url!) },
+            cacheDirectory: cache,
+            clock: { clock.now },
+            auth: OpenF1Authentication(storage: MemoryOpenF1Credentials())
+        )
+        let api = F1API(client: client)
+        let now = ISO8601DateFormatter().date(from: "2026-09-04T14:01:00Z")!
+        _ = try await api.loadDashboard(refreshMinutes: 15, force: true, now: now)
+        let urls = await dashboardStub.requestedURLs
+        try check(!urls.contains { $0.absoluteString.contains("evil") || $0.absoluteString.contains("..%2F") || $0.path.contains("..") },
+                  "untrusted season and circuitID cannot inject into outbound URLs")
+
+        await dashboardStub.respond(status: 401)
+        let reloaded = try await api.loadDashboard(refreshMinutes: 15, force: true, now: now)
+        try check(!reloaded.stale, "cached OpenF1 sessions during anonymous 401 do not mark online Jolpica data stale")
+    }
+
     private static let positionURL = URL(string: "https://api.openf1.org/v1/position?session_key=11355")!
     private static let sessionsURL = URL(string: "https://api.openf1.org/v1/sessions?year=2026")!
 
@@ -123,6 +177,7 @@ private actor StubHTTP {
     private var status: Int
     private let calendar: String
     private(set) var requestCount = 0
+    private(set) var requestedURLs: [URL] = []
 
     init(status: Int, calendar: String = "[]") {
         self.status = status
@@ -133,6 +188,7 @@ private actor StubHTTP {
 
     func get(_ url: URL) throws -> (Data, URLResponse) {
         requestCount += 1
+        requestedURLs.append(url)
         let code = url.host == "api.openf1.org" ? status : 200
         let body = url.host == "api.jolpi.ca" && (url.path.hasSuffix("/races") || url.path.hasSuffix("/races/")) ? calendar
             : (code == 200 ? "[]" : "{\"detail\":\"Live F1 session in progress. Global API access is restricted to authenticated users.\"}")

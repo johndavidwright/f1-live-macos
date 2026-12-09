@@ -28,7 +28,7 @@ struct F1LiveApp: App {
                 .environmentObject(updates)
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: store.activeFeedSession != nil ? "flag.checkered.2.crossed" : "stopwatch")
+                Image(systemName: store.isDisplayingLiveSession ? "flag.checkered.2.crossed" : "stopwatch")
                 Text(store.menuBarTitle).monospacedDigit()
             }
                 .onAppear { store.start() }
@@ -51,15 +51,18 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             sourceWindow.orderOut(nil)
         }
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
             self?.present(store: store, settings: settings, updates: updates, on: sourceScreen)
         }
     }
 
     private func present(store: AppStore, settings: SettingsStore, updates: UpdateController, on screen: NSScreen?) {
         let settingsWindow: NSWindow
+        let isNewWindow: Bool
         if let window {
             settingsWindow = window
+            isNewWindow = false
         } else {
             let view = SettingsView()
                 .environmentObject(store)
@@ -77,9 +80,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             created.delegate = self
             window = created
             settingsWindow = created
+            isNewWindow = true
         }
 
-        center(settingsWindow, on: screen ?? NSScreen.main)
+        if isNewWindow {
+            center(settingsWindow, on: screen ?? NSScreen.main)
+        }
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow.makeKeyAndOrderFront(nil)
     }
