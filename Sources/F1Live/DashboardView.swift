@@ -20,6 +20,9 @@ struct DashboardView: View {
                             LiveTimingView(data: data)
                         } else if let race = data.race {
                             RaceOverviewView(data: data, race: race)
+                        } else if let next = store.nextSession {
+                            NextSessionCountdownView(session: next, showsEvent: true)
+                                .padding(14)
                         } else {
                             ContentUnavailableView("Off season", systemImage: "calendar.badge.clock", description: Text("Waiting for the next Formula 1 calendar."))
                                 .frame(height: 520)
@@ -130,6 +133,44 @@ struct DashboardView: View {
     }
 }
 
+private struct NextSessionCountdownView: View {
+    @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var settings: SettingsStore
+    let session: UpcomingSession
+    let showsEvent: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("NEXT SESSION", systemImage: "timer")
+                .font(.caption2.monospaced().weight(.bold))
+                .tracking(1)
+                .foregroundStyle(.secondary)
+            if showsEvent {
+                Text(session.eventName)
+                    .font(.title2.monospaced().weight(.bold))
+            }
+            Text(session.name)
+                .font(.headline.monospaced())
+            Text(session.countdown(from: store.now, showsSeconds: true))
+                .font(.system(size: 42, weight: .semibold, design: .monospaced))
+                .foregroundStyle(Color.accentColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Text("\(F1Formatting.longDate(session.startAt, dateOnly: session.dateOnly)) · \(startTime)")
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .combine)
+    }
+
+    private var startTime: String {
+        session.dateOnly ? "Start time TBA" : "\(F1Formatting.time(session.startAt, twelveHour: settings.useTwelveHourTime)) your time"
+    }
+}
+
 private struct RaceOverviewView: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var settings: SettingsStore
@@ -138,6 +179,9 @@ private struct RaceOverviewView: View {
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 14) {
+            if let next = store.nextSession {
+                NextSessionCountdownView(session: next, showsEvent: next.eventName != race.name)
+            }
             hero
             DashboardSection("WEEKEND · \(F1Formatting.dateRange(race.weekendStartAt, race.weekendEndAt))") {
                 VStack(spacing: 0) {
@@ -317,8 +361,8 @@ private struct LiveTimingView: View {
                 ContentUnavailableView {
                     Label("No session is live", systemImage: "flag.checkered")
                 } description: {
-                    if let next = data.race?.nextSession(at: store.now) {
-                        Text("\(next.name) starts in \(F1Formatting.countdown(to: next.startAt, from: store.now)).")
+                    if let next = store.nextSession {
+                        Text("\(next.eventName) · \(next.name) · \(next.countdown(from: store.now))")
                     } else {
                         Text("Live timing activates during a Formula 1 session.")
                     }

@@ -30,8 +30,15 @@ enum EntryPoint {
         if CommandLine.arguments.contains("--api-smoke-test") {
             do {
                 let api = F1API()
-                let data = try await api.loadDashboard(refreshMinutes: 15, force: true)
-                guard let race = data.race else { throw SelfTestError.failed("API returned no current race") }
+                let now = Date()
+                let data = try await api.loadDashboard(refreshMinutes: 15, force: true, now: now)
+                guard let race = data.race else {
+                    guard let next = data.nextSession(at: now) else {
+                        throw SelfTestError.failed("API returned no current race or upcoming session")
+                    }
+                    print("API smoke test passed: \(next.eventName) · \(next.name) in \(next.countdown(from: now)).")
+                    return
+                }
                 var liveSummary = ""
                 if data.raceIndex > 0,
                    let historical = data.races[data.raceIndex - 1].raceSession,
@@ -150,6 +157,7 @@ enum SelfTests {
         try await LiveTimingRegressionSelfTests.run()
         try await MenuBarSelfTests.sessionEndRestoresCountdown()
         try await MenuBarSelfTests.raceEndRestoresCountdown()
+        try await MenuBarSelfTests.offSeasonCountsDownToTestingAndTheOpener()
         try await F1APISelfTests.run()
         try await OpenF1AuthSelfTests.run()
         try await NotificationSelfTests.run()

@@ -257,27 +257,21 @@ final class AppStore: ObservableObject {
         }
         return live.freshnessWarning(at: now, refreshSeconds: settings.liveRefreshSeconds)
     }
-    private var nextMenuBarSession: (race: Race, session: RaceSession)? {
-        // The dashboard briefly retains a finished race. The menu bar should
-        // already count down to the next weekend, using the loaded calendar.
-        for race in data?.races ?? [] {
-            if let session = race.nextSession(at: now) { return (race, session) }
-        }
-        return nil
-    }
+    var nextSession: UpcomingSession? { data?.nextSession(at: now) }
 
     var menuBarTitle: String {
         // The post-session buffer collects late updates without extending the
         // live label once the session has actually finished.
         if displayLiveSession != nil { return "F1 LIVE" }
-        if let next = nextMenuBarSession { return "F1 \(F1Formatting.countdown(to: next.session.startAt, from: now, compact: true))" }
+        if let next = nextSession { return "F1 \(next.countdown(from: now))" }
         return isLoading ? "F1 …" : "F1"
     }
 
     var tooltip: String {
         if let race, let session = displayLiveSession { return "\(race.name) — \(session.name) live" }
-        if let next = nextMenuBarSession {
-            return "\(next.race.name) — \(next.session.name) in \(F1Formatting.countdown(to: next.session.startAt, from: now))"
+        if let next = nextSession {
+            let start = next.dateOnly ? "on \(F1Formatting.longDate(next.startAt, dateOnly: true))" : "in \(next.countdown(from: now))"
+            return "\(next.eventName) — \(next.name) \(start)"
         }
         return race?.name ?? errorMessage ?? "F1 Live"
     }
@@ -319,7 +313,8 @@ final class AppStore: ObservableObject {
             data = DashboardData(races: snapshot.races, raceIndex: index, standings: snapshot.standings,
                                  qualifying: previous?.qualifying, raceDistance: previous?.raceDistance,
                                  stale: snapshot.stale, lastUpdatedAt: snapshot.lastUpdatedAt,
-                                 liveUnavailableReason: snapshot.liveUnavailableReason)
+                                 liveUnavailableReason: snapshot.liveUnavailableReason,
+                                 supplementalSessions: snapshot.supplementalSessions)
         }
         if selectedRace?.id != lastRaceID {
             lastRaceID = selectedRace?.id
