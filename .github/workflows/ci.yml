@@ -11,11 +11,16 @@ permissions:
 
 jobs:
   test-and-build:
-    runs-on: macos-latest
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
-      - name: Show toolchain
-        run: swift --version
+      - name: Verify toolchain
+        run: |
+          xcodebuild -version
+          test "$(xcrun --sdk macosx --show-sdk-version)" = 27.2
+          swift --version
       - name: Run Swift Testing suite
         run: swift test --enable-swift-testing --disable-xctest -Xswiftc -warnings-as-errors
       - name: Run deterministic app self-tests
@@ -26,3 +31,4 @@ jobs:
         run: |
           lipo "dist/F1 Live.app/Contents/MacOS/F1Live" -verify_arch arm64 x86_64
           codesign --verify --deep --strict --verbose=2 "dist/F1 Live.app"
+          vtool -show-build "dist/F1 Live.app/Contents/MacOS/F1Live"
