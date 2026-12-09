@@ -5,15 +5,14 @@ script_directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 project_directory=$(dirname "$script_directory")
 output_directory="$project_directory/dist"
 application="$output_directory/F1 Live.app"
-x86_64_scratch_directory="$project_directory/.build/release-x86_64"
 
 cd "$project_directory"
 "$script_directory/generate-icon.sh"
-swift build -c release --arch arm64
-arm64_binary_directory=$(swift build -c release --arch arm64 --show-bin-path)
-# Swift Build uses the same output directory for both architectures by default.
-swift build -c release --arch x86_64 --scratch-path "$x86_64_scratch_directory"
-x86_64_binary_directory=$(swift build -c release --arch x86_64 --scratch-path "$x86_64_scratch_directory" --show-bin-path)
+# Swift 6.4's default build system can record the deployment target as the SDK version.
+swift build --build-system native -c release --arch arm64
+arm64_binary_directory=$(swift build --build-system native -c release --arch arm64 --show-bin-path)
+swift build --build-system native -c release --arch x86_64
+x86_64_binary_directory=$(swift build --build-system native -c release --arch x86_64 --show-bin-path)
 
 if [ -d "$application" ]; then
   rm -rf "$application"
