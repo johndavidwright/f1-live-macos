@@ -45,7 +45,8 @@ else
   codesign --force --sign - "$application"
 fi
 
-lipo "$application/Contents/MacOS/F1Live" -verify_arch arm64 x86_64
+lipo "$application/Contents/MacOS/F1Live" -verify_arch arm64
+lipo "$application/Contents/MacOS/F1Live" -verify_arch x86_64
 codesign --verify --deep --strict --verbose=2 "$application"
 "$application/Contents/MacOS/F1Live" --self-test
 printf 'Built %s\n' "$application"
