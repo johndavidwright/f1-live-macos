@@ -1,12 +1,13 @@
-# F1 Live 0.2.9
+# F1 Live 0.2.10
 
 Preview release for macOS 14 or later, supporting Apple-silicon and Intel Macs.
 
 ## Highlights
 
-- Adds a countdown at the top of the dashboard with the next session’s name and local start time.
-- Keeps the countdown going in the off-season. The dashboard and menu bar use OpenF1’s schedule for pre-season testing and for upcoming sessions while the next race calendar loads.
-- Shows session times in the 12- or 24-hour format selected in Settings.
+- Fixes multi-race session notifications so later weekends no longer overwrite reminders for the next race, and keeps remaining reminders intact when turning off Session or Fantasy reminders independently.
+- Keeps the menu bar icon in sync when a Sprint or Race finishes, shows `<1m` in the final minute before a session starts, and clamps the dashboard height to fit 13-inch displays without clipping the footer.
+- Preserves first-run favorite driver selection when standings aren’t published yet (such as during the off-season), improves live timing status and lap totals across non-race and red-flagged sessions, and adds a **Remove Credentials** option in Settings even while awaiting Keychain approval.
+- Cuts idle background wakeups when the popover is closed and hardens API caching, URL validation, and Swift 6 concurrency safety.
 
 F1 Live remains free. The calendar, standings, circuit maps, qualifying results, countdowns, Fantasy deadlines, and reminders work without an OpenF1 account. OpenF1 subscriptions are managed directly by OpenF1.
 
