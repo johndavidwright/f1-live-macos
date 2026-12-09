@@ -15,7 +15,8 @@ update_archive_name="F1-Live-$version-update.zip"
 update_archive="$output_directory/$update_archive_name"
 
 "$script_directory/build-app.sh"
-lipo "$application/Contents/MacOS/F1Live" -verify_arch arm64 x86_64
+lipo "$application/Contents/MacOS/F1Live" -verify_arch arm64
+lipo "$application/Contents/MacOS/F1Live" -verify_arch x86_64
 
 if [ -d "$release_directory" ]; then
   rm -rf "$release_directory"

@@ -2,6 +2,8 @@
 
 Development requires macOS 14 or later and Apple Command Line Tools or Xcode with Swift 6.
 
+GitHub Actions builds and tests with Xcode 27.2 and the macOS 27.2 SDK. Use full Xcode when building against the macOS 27 SDK so the SwiftUI `@State` compiler plug-in is available. With the standalone Command Line Tools 27, set `SDKROOT` to `/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk` for local builds.
+
 ## Build and test
 
 ```sh

@@ -11,18 +11,33 @@ permissions:
 
 jobs:
   test-and-build:
-    runs-on: macos-latest
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
-      - name: Show toolchain
-        run: swift --version
+      - name: Verify toolchain
+        run: |
+          xcodebuild -version
+          test "$(xcrun --sdk macosx --show-sdk-version)" = 27.2
+          swift --version
       - name: Run Swift Testing suite
         run: swift test --enable-swift-testing --disable-xctest -Xswiftc -warnings-as-errors
       - name: Run deterministic app self-tests
         run: swift run --skip-build F1Live --self-test
       - name: Build universal app
         run: ./scripts/build-app.sh
-      - name: Verify architectures and signature
+      - name: Verify architectures, SDK, deployment target, and signature
         run: |
-          lipo "dist/F1 Live.app/Contents/MacOS/F1Live" -verify_arch arm64 x86_64
-          codesign --verify --deep --strict --verbose=2 "dist/F1 Live.app"
+          app="dist/F1 Live.app"
+          executable="$app/Contents/MacOS/F1Live"
+          sdk=$(xcrun --sdk macosx --show-sdk-version)
+          minimum_os=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")
+          for architecture in arm64 x86_64; do
+            lipo "$executable" -verify_arch "$architecture"
+            build_version=$(vtool -arch "$architecture" -show-build "$executable")
+            printf '%s\n' "$build_version"
+            test "$(awk '$1 == "minos" { print $2 }' <<< "$build_version")" = "$minimum_os"
+            test "$(awk '$1 == "sdk" { print $2 }' <<< "$build_version")" = "$sdk"
+          done
+          codesign --verify --deep --strict --verbose=2 "$app"

@@ -8,10 +8,11 @@ application="$output_directory/F1 Live.app"
 
 cd "$project_directory"
 "$script_directory/generate-icon.sh"
-swift build -c release --arch arm64
-arm64_binary_directory=$(swift build -c release --arch arm64 --show-bin-path)
-swift build -c release --arch x86_64
-x86_64_binary_directory=$(swift build -c release --arch x86_64 --show-bin-path)
+# Swift 6.4's default build system can record the deployment target as the SDK version.
+swift build --build-system native -c release --arch arm64
+arm64_binary_directory=$(swift build --build-system native -c release --arch arm64 --show-bin-path)
+swift build --build-system native -c release --arch x86_64
+x86_64_binary_directory=$(swift build --build-system native -c release --arch x86_64 --show-bin-path)
 
 if [ -d "$application" ]; then
   rm -rf "$application"
@@ -43,7 +44,8 @@ else
   codesign --force --sign - "$application"
 fi
 
-lipo "$application/Contents/MacOS/F1Live" -verify_arch arm64 x86_64
+lipo "$application/Contents/MacOS/F1Live" -verify_arch arm64
+lipo "$application/Contents/MacOS/F1Live" -verify_arch x86_64
 codesign --verify --deep --strict --verbose=2 "$application"
 "$application/Contents/MacOS/F1Live" --self-test
 printf 'Built %s\n' "$application"
